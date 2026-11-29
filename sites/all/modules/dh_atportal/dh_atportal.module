@@ -1124,8 +1124,26 @@ function dh_atportal_review_form_submit($form, &$form_state )
 		drupal_set_message(t('Not saved: only a teacher of this application can save its review.'), 'error');
 		return;
 	}
-	drupal_set_message(t('Application updated successfully'));
 	$input = $form_state['input'];
+	// Passing the review to another teacher: the same steps as the email review link (dh_lc_transfer_teacher,
+	// inc/lc-transfer.inc). The Area AT step when the Recommending AT approved and the Area AT has not decided yet.
+	$action = isset($input['action']) ? $input['action'] : '';
+	$steps = db_query("select al_recommending_approved r, al_area_at_approved ar from dh_applicant_lc where al_applicant = :a", array(':a' => arg(2)))->fetchAssoc();
+	$transfer = '';
+	if ($action == 'TransferReco')
+		$transfer = 'reco';
+	elseif ($action != 'ApproveOwnApplication' && !empty($input['transfer_area_teacher']) && $steps && $steps['r'] == 'Approved' && $steps['ar'] == 'Pending')
+		$transfer = 'area';
+	if ($transfer)
+	{
+		$out = dh_lc_transfer_teacher(arg(2), $transfer, $transfer == 'reco' ? $input['transfer_reco_teacher'] : $input['transfer_area_teacher'],
+			isset($input['comments']) ? $input['comments'] : '', $user->uid);
+		if ($out['ok'])
+			drupal_set_message(t('Application updated successfully'));
+		drupal_set_message(check_plain($out['msg']), $out['ok'] ? 'status' : 'error');
+		drupal_goto(user_access('approve applications on behalf of at') ? "lc-review/all" : "lc-review/me");
+	}
+	drupal_set_message(t('Application updated successfully'));
     $update_ac_teacher_code = false;
 	$app = array();
 	// (The centre team's branch went with the retired centre review form, 21 Nov 2026.)
@@ -1141,11 +1159,6 @@ function dh_atportal_review_form_submit($form, &$form_state )
             $app['al_area_at_approved'] = "Approved";
             $app['al_area_at_comments'] = "Self approved by AT.";
             $update_ac_teacher_code = true;
-        }
-        elseif (isset($input['action']) && $input['action'] == 'TransferReco')
-        {
-            // Another Recommending AT: the step stays Pending and the application in R-ATReview (mail + log below).
-            $app['al_recommending'] = trim($input['transfer_reco_teacher']);
         }
         elseif (isset($input['transfer_area_teacher']) && $input['transfer_area_teacher'])
         {
@@ -1173,20 +1186,6 @@ function dh_atportal_review_form_submit($form, &$form_state )
     }
 
 
-	// Passed to another Recommending AT: log who passed it to whom (with the comment) and send the new teacher the review
-	// request (a new link code: the review-row trigger cleared the old one, so the former teacher's link stops working).
-	if (isset($input['action']) && $input['action'] == 'TransferReco')
-	{
-		$centre = db_query("select a_center from dh_applicant where a_id = :a", array(':a' => $lc_id))->fetchField();
-		$note = trim((string) $input['comments']);
-		logit($centre, 'LC Workflow', $lc_id, "RecoAT Transfer from {$review_ats['al_recommending']} to {$app['al_recommending']}" . ($note !== '' ? " (Comment: $note)" : ''));
-		dh_send_letter('r-teacher', $lc_id, 'R-ATReview');
-		drupal_set_message(t('Sent to @n for the Recommending AT review.', array('@n' => $app['al_recommending'])));
-		// The student is told who reviews it now (not when the review mail could not go and it went back to the centre).
-		if (db_query("select a_status from dh_applicant where a_id = :a", array(':a' => $lc_id))->fetchField() == 'R-ATReview')
-			dh_lc_teacher_letter($lc_id, 'reco', $review_ats['al_recommending']);
-	}
-
 	$q = "select al_recommending_approved, al_area_at_approved from dh_applicant_lc where al_applicant=$lc_id";
 	$row = db_query($q)->fetchAssoc();
 	if ($row)
@@ -1212,17 +1211,8 @@ function dh_atportal_review_form_submit($form, &$form_state )
 				break;
 		}
 
-        if(isset($input['transfer_area_teacher']) && $input['transfer_area_teacher'] && $new_status == 'A-ATReview')
-        {
-            $centre = db_query("select a_center from dh_applicant where a_id=$lc_id")->fetchField();
-            logit($centre,  'LC Workflow', $lc_id, "AreaT Transfer to {$input['transfer_area_teacher']} (Comment: {$input['comments']})");
-
-            dh_send_letter('a-teacher', $lc_id, $new_status);
-
-            // The student is told the area AT changed (21 Nov 2026; before, they were sent "Recommending AT Approved" again).
-            dh_lc_teacher_letter($lc_id, 'area', $review_ats['al_area_at']);
-        }
-		elseif ($new_status <> '')
+		// (An Area AT transfer - Recommending AT approved, Area AT still Pending - is done above by dh_lc_transfer_teacher.)
+		if ($new_status <> '')
 		{
 			// $cmd = "/usr/bin/php status-trigger.php $lc_id '$new_status'";
 			// echo "$cmd";

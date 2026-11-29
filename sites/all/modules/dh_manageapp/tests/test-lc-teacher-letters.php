@@ -39,6 +39,8 @@ try {
   };
   $teacher('ZZQ9', 'M', 'Recoteacher'); $teacher('ZZQ7', 'M', 'Othereco'); $teacher('ZZQ6', 'M', 'Noemail', FALSE);
   $teacher('ZZQ8', 'F', 'Areateacher'); $teacher('ZZQ5', 'F', 'Otherarea');
+  // Area teachers are Full-T (an Area AT transfer goes only to a CAT / Full-T / LC Area teacher - inc/lc-transfer.inc).
+  db_update('dh_teacher')->fields(array('t_full_t' => 1))->condition('t_code', array('ZZQ8', 'ZZQ5'), 'IN')->execute();
   // made-up centre (no emails) with a copy of the template's letters and letter fields
   $c = db_query("select * from dh_center where c_id > 0 order by c_id desc limit 1")->fetchAssoc();
   unset($c['c_id']);

@@ -1,0 +1,12 @@
+-- One-time clean-up (29 Nov 2026, with deploy/2026-11-29-lc-choose-code-trigger.sql): delete the choose-teacher codes
+-- of applications that are no longer in R-ATTransfer. They left R-ATTransfer before the trigger existed, so their old
+-- link could have worked again. Codes of applications still waiting in R-ATTransfer stay (their links keep working).
+-- Prod, 29 Nov 2026 before the run: 9 such codes (Cancelled 5, A-ATReview 2, Received 1, Rejected 1).
+--
+-- 1. Backup first (root only), e.g. into /root/backups/lc-choose-code-<date>/:
+--      sudo mysql -N dipi -e "select al.al_applicant, al.al_choose_auth, a.a_status from dh_applicant_lc al join dh_applicant a on a.a_id = al.al_applicant
+--        where al.al_choose_auth is not null and a.a_status <> 'R-ATTransfer'" > /root/backups/lc-choose-code-<date>/codes-before.tsv
+-- 2. Run the statement below (tests/test-lc-choose-code.php runs this exact statement):
+-- CLEAR
+update dh_applicant_lc al join dh_applicant a on a.a_id = al.al_applicant set al.al_choose_auth = NULL where al.al_choose_auth is not null and a.a_status <> 'R-ATTransfer';
+-- 3. Undo, per backup line (id, code): update dh_applicant_lc set al_choose_auth = '<code>' where al_applicant = <id> and al_choose_auth is null;
