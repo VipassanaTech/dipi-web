@@ -15,7 +15,7 @@ t_ok((bool) array_filter($p, function ($x) { return $x['level'] == 'error' && $x
 $p = dh_letter_check(5, array('l_event' => 'A-ATReview', 'l_body' => '<p>Click [ReviewLink]</p>'));
 t_ok(!array_filter($p, function ($x) { return $x['level'] == 'error'; }), 'C2 with [ReviewLink] there is no error');
 $p = dh_letter_check(5, array('l_event' => 'R-ATReview', 'l_body' => '<p>[ReviewLink] old [RAuth]</p>'));
-t_ok((bool) array_filter($p, function ($x) { return $x['level'] == 'warning' && $x['raw'] == '[RAuth]'; }), 'C3 [RAuth] gets a "use [ReviewLink]" warning');
+t_ok((bool) array_filter($p, function ($x) { return $x['level'] == 'error' && $x['raw'] == '[RAuth]'; }), 'C3 [RAuth] is refused, also in a review letter (retired 29 Nov 2026: use [ReviewLink])');
 $p = dh_letter_check(5, array('l_event' => 'Received', 'l_body' => '<p>[ReviewLink]</p>'));
 t_ok((bool) array_filter($p, function ($x) { return $x['level'] == 'error' && $x['raw'] == '[ReviewLink]'; }), 'C4 [ReviewLink] in a letter that does not go to an AT is an error');
 

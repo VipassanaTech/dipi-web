@@ -426,8 +426,9 @@ function dh_letters_preview($row)
 		'a_dob' => date('Y-m-d', strtotime('-30 years')), 'a_conf_no' => 'SAMPLE', 'a_auth_code' => 'SAMPLE', 'a_login' => 'sample@example.com',
 		'a_lang_discourse' => 'English', 'a_city' => 'Sample City', 'a_country' => 'India', 'a_state' => 'Sample State',
 		'al_recommending' => 'Sample AT', 'al_area_at' => 'Sample AT');
-	$search = dh_letter_is_at_event($row['l_event']) ? array('[RAuth]' => 'SAMPLE', '[AAuth]' => 'SAMPLE',
-		'[ReviewLink]' => dh_letter_review_link($row['l_event'] == 'A-ATReview' ? 'a' : 'r', 'SAMPLE')) : array();
+	// As when sending: the review letter's own link; no link in any other letter; [RAuth] / [AAuth] retired (empty).
+	$search = array('[RAuth]' => '', '[AAuth]' => '',
+		'[ReviewLink]' => dh_letter_is_at_event($row['l_event']) ? dh_letter_review_link($row['l_event'] == 'A-ATReview' ? 'a' : 'r', 'SAMPLE') : '');
 	dh_letter_extra_values(array('prev_reco' => 'Former AT', 'prev_area' => 'Former AT', 'choose_link' => dh_letter_choose_link('SAMPLE')));
 	$search = _dh_letter_values($sample, 0, t('(the comment typed when the status is changed)'), $search);
 	dh_letter_extra_values(array());
@@ -1142,7 +1143,7 @@ function dh_letter_fields_editor($db, $centre_id, $uid)
                 $name = trim($val);
                 if (!preg_match('#^[A-Za-z0-9][A-Za-z0-9 _./()\-]*$#', $name))
                     return 'Use only letters, numbers, spaces and - _ . / ( ) in the name. Do not type the square brackets: write Footer, not [Footer].';
-                if (in_array('['.$name.']', array_merge(_dh_letter_builtin_fields(), array_keys(dh_letter_at_only_fields()))))
+                if (in_array('['.$name.']', array_merge(_dh_letter_builtin_fields(), array_keys(dh_letter_at_only_fields()), array_keys(dh_letter_retired_fields()))))
                     return 'DIPI already has a field ['.$name.']. Please choose another name.';
                 $dup = db_query("select count(*) from dh_letter_fields where lf_center = :c and lf_deleted = 0 and lf_name = :n and lf_id <> :id",
                     array(':c' => $centre_id, ':n' => $name, ':id' => (int) $host['id']))->fetchField();
@@ -1295,13 +1296,7 @@ function dh_get_letter($type, $id, $event, $letter_id = 0, $comment = '')
 			$new_codes['al_area_auth'] = $auth_area = dh_lc_review_code($id);
 		if ($new_codes)
 			db_update('dh_applicant_lc')->fields($new_codes)->condition('al_applicant', $id)->execute();
-		$search['[RAuth]'] = $auth_reco;
-		$search['[AAuth]'] = $auth_area;
-		// [ReviewLink]: the link start from the admin settings plus this AT's code (recommending or area).
-		if ($type == 'r-teacher')
-			$search['[ReviewLink]'] = dh_letter_review_link('r', $auth_reco);
-		elseif ($type == 'a-teacher')
-			$search['[ReviewLink]'] = dh_letter_review_link('a', $auth_area);
+		// The codes go into a letter only through [ReviewLink], set below once the letter is known.
 	}
 	$search = _dh_letter_values($row, $id, $comment, isset($search) ? $search : array());
 
@@ -1330,9 +1325,22 @@ function dh_get_letter($type, $id, $event, $letter_id = 0, $comment = '')
 		logit($centre, 'Letter', $id, 'No letter Found!' );		
 		return array('result' => false, 'msg' => 'No Letter Found');
 	}
+	// A teacher's review link only in that teacher's own review letter (owner, 29 Nov 2026): [ReviewLink] is the link of
+	// this LETTER's own step, and only when it goes to that step's teacher - the Recommending Review letter (R-ATReview)
+	// to the Recommending AT, the Area letter (A-ATReview) to the Area AT. Every other letter gets no link (the field comes
+	// out empty). The raw codes [RAuth] / [AAuth] are retired: never filled, in no letter (letter-check.inc refuses them).
+	$own = ($letter['l_event'] == 'R-ATReview' && $type == 'r-teacher') ? 'r' : (($letter['l_event'] == 'A-ATReview' && $type == 'a-teacher') ? 'a' : '');
+	$search['[ReviewLink]'] = $own === '' ? '' : dh_letter_review_link($own, $own == 'r' ? $auth_reco : $auth_area);
+	$search['[RAuth]'] = $search['[AAuth]'] = '';
+	// A review letter never goes to the other step's teacher.
+	if (in_array($type, array('r-teacher', 'a-teacher')) && dh_letter_is_at_event($letter['l_event']) && $own === '')
+	{
+		logit($centre, 'Letter', $id, 'Letter not sent: this review letter is for the other review step');
+		return array('result' => false, 'msg' => 'Review letter for the other step');
+	}
 	// Never email an AT a broken review link: no setting, no email.
 	if (in_array($type, array('r-teacher', 'a-teacher')) && strpos($letter['l_subject'].$letter['l_body'].$letter['l_sms'], '[ReviewLink]') !== FALSE
-		&& (!isset($search['[ReviewLink]']) || $search['[ReviewLink]'] === ''))
+		&& $search['[ReviewLink]'] === '')
 	{
 		logit($centre, 'Letter', $id, 'Letter not sent: the review link setting is empty (DIPI admin settings)');
 		return array('result' => false, 'msg' => 'Review link setting is empty');

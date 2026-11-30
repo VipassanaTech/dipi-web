@@ -64,13 +64,19 @@ function dh_letter_combined_values($centre, $event, $ctype, $inners)
 	return $out;
 }
 
-/** Fields that only AT review letters fill (dh_get_letter sets them for AT letters only): [RAuth], [AAuth] and [ReviewLink]. */
+/** The field only AT review letters fill (dh_get_letter): [ReviewLink], the link of the letter's own review step. */
 function dh_letter_at_only_fields()
 {
-	return array('[RAuth]' => 1, '[AAuth]' => 1, '[ReviewLink]' => 1);
+	return array('[ReviewLink]' => 1);
 }
 
-/** Letter statuses whose letters go to an AT, so [RAuth]/[AAuth] are filled. */
+/** The old raw review codes, retired 29 Nov 2026: never filled, refused in every letter and centre letter field. */
+function dh_letter_retired_fields()
+{
+	return array('[RAuth]' => 1, '[AAuth]' => 1);
+}
+
+/** Letter statuses whose letters go to an AT, so [ReviewLink] is filled (each with its own step's link). */
 function dh_letter_is_at_event($event)
 {
 	return in_array($event, array('R-ATReview', 'A-ATReview'));
@@ -287,16 +293,12 @@ function dh_letter_check($centre, $letter)
 			if (!isset($done[$g]))
 				$queue[] = $g;
 	}
-	// A review letter must carry [ReviewLink], the AT's only way in; the old [RAuth]/[AAuth] still work but should go.
+	// A review letter must carry [ReviewLink], the AT's only way in. (The old [RAuth]/[AAuth] are refused field by field.)
 	if (dh_letter_is_at_event($event) && isset($letter['l_body']))
 	{
 		if (strpos((string) $letter['l_body'], '[ReviewLink]') === FALSE)
 			$problems[] = array('level' => 'error', 'raw' => '[ReviewLink]', 'fix' => NULL, 'part' => 'body',
 				'msg' => t('This review letter has no [ReviewLink]. Add it: it is the only way the AT can open the application from the email.'));
-		foreach (array('[RAuth]', '[AAuth]') as $old)
-			if (strpos((string) $letter['l_body'], $old) !== FALSE)
-				$problems[] = array('level' => 'warning', 'raw' => $old, 'fix' => NULL, 'part' => 'body',
-					'msg' => t('@t still works, but please use [ReviewLink] instead.', array('@t' => $old)));
 	}
 	return $problems;
 }
@@ -420,6 +422,14 @@ function _dh_letter_check_text($centre, $event, $ctype, $known, $text, $is_html,
 		$vis = _dh_letter_visible($m[1], $is_html);
 		$tok = '['.$vis.']';
 		$tags = $is_html ? _dh_letter_tags($raw) : '';
+		// The old raw review codes: a teacher's link only through [ReviewLink], in that teacher's own review letter.
+		$retired = dh_letter_retired_fields();
+		if (isset($retired[$tok]))
+		{
+			$add(array('level' => 'error', 'raw' => $raw, 'fix' => NULL,
+				'msg' => t('@t is no longer used. Use [ReviewLink]: it gives the teacher the link for this letter\'s own review step.', array('@t' => $tok))));
+			continue;
+		}
 		if (isset($known[$tok]))
 		{
 			if ($known[$tok] === 'centre')

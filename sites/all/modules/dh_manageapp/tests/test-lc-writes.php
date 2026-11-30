@@ -58,10 +58,11 @@ t_in_txn(function () {
   t_eq(array($r['l_subject'], $r['l_body'], $r['l_updated_by']), array('Zzqtest review subject', '<p>New text [ReviewLink]</p>', 777116), 'W7 and its new subject and body are stored');
 
   // The form's validate step (dh_letters_form_validate). A locked field is disabled on the form, so it is not posted.
-  $okIn = array('l_subject' => 's', 'l_body' => '<p>[ReviewLink] [RAuth]</p>', 'l_sms' => '');
+  $okIn = array('l_subject' => 's', 'l_body' => '<p>[ReviewLink]</p>', 'l_sms' => '');
   list($e, $in) = tw2_validate('edit', $rv, $okIn);
-  // Without the status put back, the merge-field check would treat this as a non-AT letter and refuse [RAuth].
-  t_ok(!isset($e['l_name']) && strpos(isset($e['l_body']) ? $e['l_body'] : '', '[RAuth]') === FALSE, 'V1 a review letter whose locked fields are not posted: [RAuth] is not refused');
+  // Without the status put back, the merge-field check would treat this as a non-AT letter and refuse [ReviewLink].
+  // ([RAuth] / [AAuth] are refused in every letter since 29 Nov 2026, so [ReviewLink] alone shows it.)
+  t_ok(!isset($e['l_name']) && strpos(isset($e['l_body']) ? $e['l_body'] : '', '[ReviewLink]') === FALSE, 'V1 a review letter whose locked fields are not posted: [ReviewLink] is not refused');
   t_eq($e, array(), 'V1 and the form has no error at all');
   t_eq(array($in['l_name'], $in['l_event'], $in['l_course_type']), array('Zzqtest Review', 'R-ATReview', 0), 'V1 and the stored name, status and course type are put back into the input');
 
