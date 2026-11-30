@@ -1278,17 +1278,17 @@ function dh_ma_applicant_form_submit($form, &$form_state)
 
 	if ($app['a_city'] <> '')
 	{	
-		$q = "select c_id from dh_city where c_country='".$app['a_country']."' and c_state='".$app['a_state']."' and c_name='".$app['a_city']."' limit 1";
-		$city_id = db_query($q)->fetchField();
-		//watchdog('lala - $city_id', $q);
+		// Text boxes: always given to the query as values (an apostrophe in the city made the save fail).
+		$city_id = db_query("select c_id from dh_city where c_country = :country and c_state = :state and c_name = :name limit 1",
+			array(':country' => $app['a_country'], ':state' => $app['a_state'], ':name' => $app['a_city']))->fetchField();
 		if ( $city_id <> '')
 			$app['a_city'] = $city_id;
 		else
 		{
 				$q = "select ci.c_id from dh_pin_code p left join dh_city ci on p.pc_city=ci.c_id left join 
 					dh_state s on (ci.c_state=s.s_code and ci.c_country=s.s_country) left join dh_country co on ci.c_country=co.c_code where 
-					pc_pin='".$app['a_zip']."' limit 0,1";
-				$city = db_query($q)->fetchField();
+					pc_pin = :pin limit 0,1";
+				$city = db_query($q, array(':pin' => $app['a_zip']))->fetchField();
 				if ($city > 0)
 					$app['a_city'] = $city;
 				else
