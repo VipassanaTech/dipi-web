@@ -116,6 +116,7 @@ function at_view_course_load($course_id) {
       co.c_end       as end_date,
       ce.c_name      as centre_name,
       td.td_val1     as course_type,
+      co.c_description as course_title,
       ct.ct_type     as my_role,
       ct.ct_group    as my_group,
       ct.ct_sees     as sees,
@@ -196,6 +197,7 @@ function at_view_my_courses() {
       co.c_id     as course,
       ce.c_name   as centre_name,
       td.td_val1  as course_type,
+      co.c_description as course_title,
       co.c_start  as start_date,
       co.c_end    as end_date,
       ct.ct_type  as my_role
@@ -268,7 +270,7 @@ function _at_role_badge($role) {
 function _at_course_card($c) {
   return '<div class="at-course-card">'
     . '<span class="at-cc-centre">' . check_plain($c['centre_name']) . '</span>'
-    . '<span class="at-cc-type">' . check_plain($c['course_type']) . '</span>'
+    . '<span class="at-cc-type">' . dh_at_course_label($c['course_type'], $c['course_title']) . '</span>'
     . '<span class="at-cc-dates">' . check_plain($c['start_date']) . ' – ' . check_plain($c['end_date']) . '</span>'
     . '<span class="at-cc-tags">' . _at_role_badge($c['my_role']) . '<span class="at-pill">' . t('View only') . '</span>'
     . (isset($c['sides']) ? '<span class="at-pill">' . t('You see: @side', array('@side' => _at_view_sides_label($c['sides']))) . '</span>' : '')
@@ -301,11 +303,11 @@ function _at_courses_accordion($id, $title, $rows, $open) {
   }
   else {
     $h .= '<div class="at-tablewrap"><table id="' . $id . '-tbl" class="at-table display" style="width:100%">'
-      . '<thead><tr><th>' . t('Centre') . '</th><th>' . t('Course type') . '</th><th>' . t('Start') . '</th><th>' . t('End') . '</th><th>' . t('My role') . '</th><th></th></tr></thead><tbody>';
+      . '<thead><tr><th>' . t('Centre') . '</th><th>' . t('Course') . '</th><th>' . t('Start') . '</th><th>' . t('End') . '</th><th>' . t('My role') . '</th><th></th></tr></thead><tbody>';
     foreach ($rows as $r) {
       $h .= '<tr>'
         . '<td>' . check_plain($r->centre_name) . '</td>'
-        . '<td>' . check_plain($r->course_type) . '</td>'
+        . '<td>' . dh_at_course_label($r->course_type, $r->course_title) . '</td>'
         . '<td class="at-col-date">' . check_plain($r->start_date) . '</td>'
         . '<td class="at-col-date">' . check_plain($r->end_date) . '</td>'
         . '<td>' . _at_role_badge($r->my_role) . '</td>'

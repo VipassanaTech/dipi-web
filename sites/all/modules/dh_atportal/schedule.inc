@@ -3,6 +3,48 @@
 require_once 'vendor/autoload.php';
 use Mailgun\Mailgun;
 
+/**
+ * The Course Title a centre set (dh_course.c_description) as one line of plain text: line breaks become spaces, coded
+ * characters (&amp;) become the character. Not escaped.
+ */
+function dh_at_course_title($title)
+{
+	return _course_title_clean(html_entity_decode((string) $title, ENT_QUOTES, 'UTF-8'));
+}
+
+/* A title or type to compare: small letters, no punctuation, number words as digits ("Ten days" = "10 Day"). */
+function _dh_at_title_key($text)
+{
+	$words = array('one' => '1', 'two' => '2', 'three' => '3', 'ten' => '10', 'twenty' => '20', 'thirty' => '30', 'days' => 'day');
+	$key = preg_replace('/[^\p{L}\p{M}\p{N}]+/u', ' ', drupal_strtolower($text));
+	return trim(preg_replace_callback('/\b(' . implode('|', array_keys($words)) . ')\b/', function ($m) use ($words) { return $words[$m[1]]; }, $key));
+}
+
+/**
+ * The course of an AT Portal list, as HTML: the Course Title the centre set (at most 70 characters) with the course type
+ * below it. No title, or one that only repeats the type: the type alone.
+ */
+function dh_at_course_label($type, $title)
+{
+	$type = trim((string) $type);
+	$title = dh_at_course_title($title);
+	if ($title === '' || _dh_at_title_key($title) === _dh_at_title_key($type))
+		return check_plain($type);
+	if (drupal_strlen($title) > 70)
+		$title = rtrim(drupal_substr($title, 0, 69)) . '…';
+	$title = '<b>' . check_plain($title) . '</b>';
+	if ($type === '')
+		return $title;
+	return '<span style="display:inline-block; vertical-align:top;">' . $title . ' <span style="display:block; font-size:0.9em; color:#555;">' . check_plain($type) . '</span></span>';
+}
+
+/* The script of a button that asks first. A quote or line break in the course name must not break it: the question would be skipped. */
+function _dh_at_confirm_js($question, $course_name)
+{
+	return 'if(!confirm(' . drupal_json_encode($question . ' ' . dh_at_course_title($course_name)) . ')){return false;}';
+}
+
+
 function at_course_list_form($form, &$form_state)
 {
 
@@ -123,6 +165,7 @@ function at_course_list_form($form, &$form_state)
 	$q->addField('ce', 'c_name', 'center_name');
 	$q->addField('ce', 'c_subdomain', 'center_sub');
 	$q->addField('td', 'td_val1', 'course_type');
+	$q->addField('co', 'c_description', 'course_title');
 	$q->addField('co', 'c_id', 'course_id');
 	$q->addField('co', 'c_start', 'start_date');
 	$q->addField('co', 'c_end', 'end_date');
@@ -238,6 +281,9 @@ function at_course_list_form($form, &$form_state)
 
 		unset($row['course_id']);
 
+		$row['course_type'] = dh_at_course_label($row['course_type'], $row['course_title']);
+		unset($row['course_title']);
+
 		$row['start_date'] = date('d M y', strtotime($row['start_date']));
 		$row['end_date'] = date('d M y', strtotime($row['end_date']));
 
@@ -297,7 +343,7 @@ function at_course_list_form($form, &$form_state)
 			            { data: "center_name", "title" : "Center" },
 			            { data: "city", "title" : "City" },
 			            { data: "state", "title" : "State" },
-			            { data: "course_type", "title" : "Course Type" },
+			            { data: "course_type", "title" : "Course" },
 			            { data: "start_date", "title" : "Start Date" },
 				        { data: "end_date", "title" : "End Date"},
 				        { data: "course_at_status", "title" : "Course AT Status"},
@@ -340,11 +386,11 @@ function at_course_list_form($form, &$form_state)
 					#at-course-list td:nth-child(1) { width: 9%; text-align: left }
 					#at-course-list td:nth-child(2) { width: 16%; text-align: left }
 					#at-course-list td:nth-child(3) { width: 9%; text-align: left }
-					#at-course-list td:nth-child(4) { width: 14%; text-align: left }
-					#at-course-list td:nth-child(5) { width: 14%; text-align: left }
+					#at-course-list td:nth-child(4) { width: 10%; text-align: left }
+					#at-course-list td:nth-child(5) { width: 21%; text-align: left }
 					#at-course-list td:nth-child(6) { width: 9%; text-align: left }
 					#at-course-list td:nth-child(7) { width: 9%; text-align: left }
-					#at-course-list td:nth-child(8) { width: 20%; text-align: left }
+					#at-course-list td:nth-child(8) { width: 17%; text-align: left }
 					#from-date-id-div { float: left; margin-right: 40px}
 					#to-date-id-div { float: left; clear: none;  }
 					#edit-location-div { clear: both; }
@@ -401,7 +447,7 @@ function apply_at_application_form($form, &$form_state, $course_id)
 		td.td_val1 as 'course_type',
 		DATE_FORMAT(co.c_start, '%D %M %Y') as 'start_date',
 		DATE_FORMAT(co.c_end, '%D %M %Y') as 'end_date',
-		co.c_description as 'course_desctiption',
+		co.c_description as 'course_title',
 		co.c_comments as 'course_comments',
 		co.c_at_m_count as 'male_at_needed',
 		co.c_at_f_count as 'female_at_needed',
@@ -454,7 +500,8 @@ function apply_at_application_form($form, &$form_state, $course_id)
 	$data[] = array("Start Date", $course_details['start_date']);
 	$data[] = array("End Date", $course_details['end_date']);
 	$data[] = array("Course AT Status", $course_at_status);
-	$data[] = array("Course Desctiption", $course_details['course_desctiption'] == "" ? "None" : $course_details['course_desctiption']);
+	$course_title = dh_at_course_title($course_details['course_title']);
+	$data[] = array("Course Title", $course_title === "" ? "None" : check_plain($course_title));
 	$data[] = array("Course Comments", $course_details['course_comments'] == "" ? "None" : $course_details['course_comments']);
 
 	$form['details'] = array(
@@ -523,7 +570,7 @@ function apply_at_application_form($form, &$form_state, $course_id)
 			'#prefix' => '<br>',
 			'#attributes' => array(
 				'class' => array('apply-course-application'),
-				'onclick' => 'if(!confirm("Applying for '.$course_name.'")){return false;}',
+				'onclick' => _dh_at_confirm_js('Applying for', $course_name),
 			),
 		);
 	}
@@ -612,7 +659,7 @@ function show_at_application_form($form, &$form_state, $course_teacher_id)
 		td.td_val1 as 'course_type',
 		DATE_FORMAT(co.c_start, '%D %M %Y') as 'start_date',
 		DATE_FORMAT(co.c_end, '%D %M %Y') as 'end_date',
-		co.c_description as 'course_desctiption',
+		co.c_description as 'course_title',
 		co.c_comments as 'course_comments',
 		co.c_at_m_count as 'male_at_needed',
 		co.c_at_f_count as 'female_at_needed',
@@ -665,7 +712,8 @@ function show_at_application_form($form, &$form_state, $course_teacher_id)
 	$data[] = array("Start Date", $course_details['start_date']);
 	$data[] = array("End Date", $course_details['end_date']);
 	$data[] = array("Course AT Status", $course_at_status);
-	$data[] = array("Course Desctiption", $course_details['course_desctiption'] == "" ? "None" : $course_details['course_desctiption']);
+	$course_title = dh_at_course_title($course_details['course_title']);
+	$data[] = array("Course Title", $course_title === "" ? "None" : check_plain($course_title));
 	$data[] = array("Course Comments", $course_details['course_comments'] == "" ? "None" : $course_details['course_comments']);
 
 	$form['app_status'] = array(
@@ -746,7 +794,7 @@ function show_at_application_form($form, &$form_state, $course_teacher_id)
 				'#value' => 'Cancel Course Application',
 				'#prefix' => '<br>',
 				'#attributes' => array(
-					'onclick' => 'if(!confirm("Cancel Application for '.$course_name.'")){return false;}',
+					'onclick' => _dh_at_confirm_js('Cancel Application for', $course_name),
 					'class' => array("cancel-app"),
 				),
 			);
@@ -765,7 +813,7 @@ function show_at_application_form($form, &$form_state, $course_teacher_id)
 				'#value' => 'ReApply',
 				'#prefix' => '<br>',
 				'#attributes' => array(
-					'onclick' => 'if(!confirm("ReApply for '.$course_name.'")){return false;}',
+					'onclick' => _dh_at_confirm_js('ReApply for', $course_name),
 				),
 			);
 		}
@@ -979,6 +1027,7 @@ function at_applied_courses_list_form($form, &$form_state)
 	$q->addField('ce', 'c_name', 'center_name');
 	$q->addField('ce', 'c_subdomain', 'center_sub');
 	$q->addField('td', 'td_val1', 'course_type');
+	$q->addField('co', 'c_description', 'course_title');
 	$q->addField('co', 'c_start', 'start_date');
 	$q->addField('co', 'c_end', 'end_date');
 	$q->addField('co', 'c_at_m_count', 'male_at_count');
@@ -1044,6 +1093,9 @@ function at_applied_courses_list_form($form, &$form_state)
 		$row['course_teacher_status'] = "<b>{$row['course_teacher_status']}</b>";
 		
 
+		$row['course_type'] = dh_at_course_label($row['course_type'], $row['course_title']);
+		unset($row['course_title']);
+
 		$row['start_date'] = date('d M y', strtotime($row['start_date']));
 		$row['end_date'] = date('d M y', strtotime($row['end_date']));
 
@@ -1103,7 +1155,7 @@ function at_applied_courses_list_form($form, &$form_state)
 			            { data: "center_name", "title" : "Center" },
 			            { data: "city", "title" : "City" },
 			            { data: "state", "title" : "State" },
-			            { data: "course_type", "title" : "Course Type" },
+			            { data: "course_type", "title" : "Course" },
 			            { data: "start_date", "title" : "Start Date" },
 				        { data: "end_date", "title" : "End Date"},
 				        { data: "course_at_status", "title" : "Course AT Status"},
@@ -1144,13 +1196,13 @@ function at_applied_courses_list_form($form, &$form_state)
 					}
 					#at-course-list td:nth-child(1) { width: 9%; text-align: left }
 					#at-course-list td:nth-child(2) { width: 9%; text-align: left }
-					#at-course-list td:nth-child(3) { width: 14%; text-align: left }
+					#at-course-list td:nth-child(3) { width: 13%; text-align: left }
 					#at-course-list td:nth-child(4) { width: 9%; text-align: left }
-					#at-course-list td:nth-child(5) { width: 12%; text-align: left }
-					#at-course-list td:nth-child(6) { width: 12%; text-align: left }
+					#at-course-list td:nth-child(5) { width: 9%; text-align: left }
+					#at-course-list td:nth-child(6) { width: 19%; text-align: left }
 					#at-course-list td:nth-child(7) { width: 9%; text-align: left }
 					#at-course-list td:nth-child(8) { width: 9%; text-align: left }
-					#at-course-list td:nth-child(9) { width: 17%; text-align: left }
+					#at-course-list td:nth-child(9) { width: 14%; text-align: left }
 					#from-date-id-div { float: left; margin-right: 40px }
 					#to-date-id-div { float: left; clear: none; }
 					#application-status-id-div { clear: both; }

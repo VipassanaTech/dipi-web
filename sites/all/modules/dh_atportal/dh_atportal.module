@@ -2079,6 +2079,7 @@ function at_course_sit_list_form($form, &$form_state)
   $q->addField('ce', 'c_name', 'center_name');
   $q->addField('ce', 'c_subdomain', 'center_sub');
   $q->addField('td', 'td_val1', 'course_type');
+  $q->addField('co', 'c_description', 'course_title');
   $q->addField('co', 'c_id', 'course_id');
   $q->addField('co', 'c_name', 'course_name');
   $q->addField('co', 'c_start', 'start_date');
@@ -2249,6 +2250,11 @@ function at_course_sit_list_form($form, &$form_state)
     if ($applied)
       $row['apply-link'] = "Applied";
 
+    // Only now: the status column above goes by the type.
+    $row['course_type'] = dh_at_course_label($row['course_type'], $row['course_title']);
+    unset($row['course_title']);
+    $row['course_name'] = check_plain(dh_at_course_title($row['course_name']));   // the Apply box shows it as HTML
+
     $row['start_date'] = date('d M y', strtotime($row['start_date']));
     $row['end_date'] = date('d M y', strtotime($row['end_date']));
 
@@ -2292,7 +2298,7 @@ function at_course_sit_list_form($form, &$form_state)
                   { data: "center_name", "title" : "Center" },
                   { data: "city", "title" : "City" },
                   { data: "state", "title" : "State" },
-                  { data: "course_type", "title" : "Course Type" },
+                  { data: "course_type", "title" : "Course" },
                   { data: "start_date", "title" : "Start Date" },
                 { data: "end_date", "title" : "End Date"},
                 { data: "course_status", "title" : "Course-Status"},
@@ -2448,11 +2454,11 @@ function at_course_sit_list_form($form, &$form_state)
           #at-course-list td:nth-child(1) { width: 9%; text-align: left }
           #at-course-list td:nth-child(2) { width: 16%; text-align: left }
           #at-course-list td:nth-child(3) { width: 9%; text-align: left }
-          #at-course-list td:nth-child(4) { width: 14%; text-align: left }
-          #at-course-list td:nth-child(5) { width: 14%; text-align: left }
+          #at-course-list td:nth-child(4) { width: 10%; text-align: left }
+          #at-course-list td:nth-child(5) { width: 21%; text-align: left }
           #at-course-list td:nth-child(6) { width: 9%; text-align: left }
           #at-course-list td:nth-child(7) { width: 9%; text-align: left }
-          #at-course-list td:nth-child(8) { width: 20%; text-align: left }
+          #at-course-list td:nth-child(8) { width: 17%; text-align: left }
           #from-date-id-div { float: left; margin-right: 40px}
           #to-date-id-div { float: left; clear: none;  }
           #edit-location-div { clear: both; }
