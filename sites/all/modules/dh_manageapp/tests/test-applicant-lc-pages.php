@@ -164,6 +164,50 @@ try {
   $p = $page('review-lc.php', array('t' => 'a'), array('authcode' => 'zzqAREA' . $a5, 'stage' => '2', 'status' => 'Approved', 'comments' => 'ok'));
   t_eq($row($a5)['a_status'], 'Received', 'R20 Approve on the area link: still works');
 
+  // ===== review-lc.php, Area AT link: the Recommending AT's name before the comment (1 Dec 2026)
+  $area = function ($over, $course = NULL) use ($new, $page) {
+    $id = $new('A-ATReview', 'Zzq Recoteacher', 'Approved', 'Zzq Areateacher', 'Pending');
+    if ($over) db_update('dh_applicant_lc')->fields($over)->condition('al_applicant', $id)->execute();
+    if ($course) db_update('dh_applicant')->fields($course)->condition('a_id', $id)->execute();
+    $x = db_query("select al_area_auth from dh_applicant_lc where al_applicant = :a", array(':a' => $id))->fetchField();
+    return $page('review-lc.php', array('t' => 'a', 'authcode' => $x, 'stage' => '1'));
+  };
+  $p = $area(array('al_recommending_comments' => 'Knows the student well.'));
+  t_ok(strpos($text($p['html']), 'Recommending AT: Zzq Recoteacher Comments: Knows the student well. Click on one of the below option') !== FALSE,
+    'R21 area link: the name, then the comment, then the choices');
+  t_ok(strpos($text($p['html']), 'Recommending AT Comments') === FALSE, 'R22 ... no second heading without a name');
+  foreach (array('R23 no comment' => '', 'R24 only spaces' => "  \n ", 'R25 never set' => NULL) as $l => $cm) {
+    $p = $area(array('al_recommending_comments' => $cm));
+    t_ok(strpos($text($p['html']), 'Recommending AT: Zzq Recoteacher No comments given Click on one of') !== FALSE, "$l: the name and \"No comments given\"");
+  }
+  $p = $area(array('al_recommending_comments' => "First line\nSecond line"));
+  t_ok(preg_match('/First line\s*<br ?\/?>\s*Second line/', $p['html']) === 1, 'R26 line breaks in the comment are kept');
+  $p = $area(array('al_recommending_comments' => 'Sits & serves <b>often</b><script>zzq()</script> "yes"'));
+  t_ok(strpos($p['html'], '<script>zzq') === FALSE && strpos($p['html'], '<b>often') === FALSE && strpos($text($p['html']), 'Comments: Sits & serves <b>often</b><script>zzq()</script> "yes"') !== FALSE,
+    'R27 HTML in the comment is shown as text, & and quotes as typed');
+  $p = $area(array('al_recommending_comments' => "Se\xc3\xb1ora sits daily"));
+  t_ok(strpos($p['html'], 'ora sits daily') !== FALSE, 'R28 a letter outside English never empties the comment');
+  $p = $area(array('al_recommending_comments' => 'Approved by user "abc" on behalf of "Zzq Recoteacher" with comment: fine'));
+  t_ok(strpos($text($p['html']), 'Recommending AT: Zzq Recoteacher Comments: Approved by user "abc" on behalf of "Zzq Recoteacher" with comment: fine') !== FALSE, 'R29 decided by someone else: the note stays in the comment');
+  $p = $area(array('al_recommending' => "Zzq D'Reco <i>x</i>", 'al_recommending_comments' => 'ok'));
+  t_ok(strpos($p['html'], '<i>x') === FALSE && strpos($text($p['html']), "Recommending AT: Zzq D'Reco <i>x</i> Comments: ok") !== FALSE, 'R30 the name is shown as text, with its apostrophe');
+  $p = $area(array('al_recommending' => '', 'al_recommending_comments' => 'ok'));
+  t_ok(strpos($text($p['html']), 'Recommending AT: name not given Comments: ok') !== FALSE, 'R31 no name saved: said so');
+  $p = $area(array('al_recommending_approved' => 'Pending', 'al_recommending_comments' => 'From the former teacher'));
+  t_ok(strpos($text($p['html']), 'Recommending AT Comments From the former teacher') !== FALSE && strpos($text($p['html']), 'Recommending AT: Zzq') === FALSE,
+    'R32 step not approved: a left-over comment is never put next to the present teacher\'s name');
+  $a9 = $new('R-ATReview', 'Zzq Recoteacher', 'Pending', '', 'Pending');
+  $p = $page('review-lc.php', array('t' => 'r', 'authcode' => 'zzqRECO' . $a9, 'stage' => '1'));
+  t_ok(strpos($text($p['html']), 'Recommending AT:') === FALSE && strpos($text($p['html']), 'No comments given') === FALSE && count($radios($p['html'])) === 4, 'R33 the Recommending AT\'s own link: no such block, as before');
+  $lc2 = $made['course'][] = t_make_course(array('c_center' => $cen, 'c_course_type' => $LC, 'c_description' => 'Zzq <u>Course</u> & more', 'c_start' => date('Y-m-d', strtotime('+20 days')),
+    'c_end' => date('Y-m-d', strtotime('+65 days')), 'c_processed' => 0, 'c_finalize_mail' => 0));
+  $p = $area(array(), array('a_course' => $lc2, 'a_f_name' => 'Zzq<s>one</s>', 'a_m_name' => '', 'a_l_name' => "O'Two", 'a_city_str' => 'Zzq <em>City</em>'));
+  $t = $text($p['html']);
+  t_ok(strpos($p['html'], '<s>one') === FALSE && strpos($p['html'], '<em>City') === FALSE && strpos($p['html'], '<u>Course') === FALSE
+    && strpos($t, 'Zzq<s>one</s>') !== FALSE && strpos($t, "O'Two") !== FALSE && strpos($t, 'Zzq <em>City</em>') !== FALSE && strpos($t, 'Zzq <u>Course</u> & more') !== FALSE,
+    'R34 the applicant\'s name and city and the course name are shown as text');
+  t_ok(strpos($p['html'], '<b style="color:green;">SITTING</b>') !== FALSE, 'R35 ... Sitting / Serving keeps its colour');
+
   // ===== choose-teacher.php
   $gone = 'This link cannot be used any more. A teacher may already have been chosen with it, or your application has moved on from this step. If you need help, please contact the centre.';
   $a6 = $new('R-ATTransfer', 'Zzq Recoteacher', 'Transfer to Registrar', '', 'Pending', 'zzqCHOOSEaaaaaaaaaaa6');

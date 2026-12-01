@@ -132,17 +132,8 @@
 		?>
 	</table>
 	<?php
-		if ($data['al_recommending_comments']):
+		print dh_atportal_review_comment('Recommending AT', $data['al_recommending'], $data['al_recommending_approved'], $data['al_recommending_comments']);
+		print dh_atportal_review_comment('Area AT', $data['al_area_at'], $data['al_area_at_approved'], $data['al_area_at_comments']);
 	?>
-		<h3>Recommending AT Comments:</h3>
-		<h4><?php print nl2br(check_plain($data['al_recommending_comments'])) ?></h4>
-	 <?php endif ?>
-
-	<?php
-		if ($data['al_area_at_comments']):
-	?>
-		<h3>Area AT Comments:</h3>
-		<h4><?php print nl2br(check_plain($data['al_area_at_comments'])) ?></h4>
-	 <?php endif ?>
 
 </div>

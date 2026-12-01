@@ -572,6 +572,22 @@ function dh_atportal_show_apps( $type )
 	return drupal_get_form('dh_atportal_apps_form', $type);
 }
 
+/* One teacher's comment on the long-course review page: the teacher's name first (1 Dec 2026, a senior teacher's request:
+   a decision is weighed by who made it), then the comment or "No comments given". $role = 'Recommending AT' / 'Area AT',
+   $decision = al_recommending_approved / al_area_at_approved. The name goes with the comment only once that teacher has
+   decided (each decision saves its own comment): a step open again after a transfer may still hold the former teacher's
+   comment, shown with the plain heading. The email page has the same block (review-lc.php, applicant site). */
+function dh_atportal_review_comment($role, $name, $decision, $comment)
+{
+	$name = trim((string) $name);
+	$comment = trim((string) $comment);
+	$text = nl2br(check_plain($comment));
+	if (!in_array($decision, array('Approved', 'Rejected')))
+		return $comment === '' ? '' : '<h3>'.$role.' Comments:</h3><h4>'.$text.'</h4>';
+	return '<h3>'.$role.': '.($name === '' ? 'name not given' : check_plain($name)).'</h3>'.
+		'<h4>'.($comment === '' ? 'No comments given' : 'Comments: '.$text).'</h4>';
+}
+
 function dh_atportal_make_pretty( $value )
 {
 	$ret = '';
