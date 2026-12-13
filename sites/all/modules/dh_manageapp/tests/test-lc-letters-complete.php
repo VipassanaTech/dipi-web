@@ -24,9 +24,9 @@ t_in_txn(function () {
 
   $plan = dh_lc_complete_plan();
   $for = function ($c) use ($plan) { return array_values(array_map(function ($p) { return $p['key']; }, array_filter($plan, function ($p) use ($c) { return $p['centre'] === $c; }))); };
-  t_eq(count($for($a)), 9, 'a centre with no LC letters gets nine: all ten but the one it has (even though inactive)');
+  t_eq(count($for($a)), 10, 'a centre with no LC letters gets ten: all eleven but the one it has (even though inactive)');
   t_ok(!in_array('a_approved', $for($a)), 'an inactive LC letter is never doubled');
-  t_eq($for($b), array('r_changed', 'a_changed', 'r_returned'), 'a centre missing the three teacher-change letters gets just those');
+  t_eq($for($b), array('r_changed', 'a_changed', 'r_returned', 'a_sent_back'), 'a centre missing the three teacher-change letters and the send-back letter gets just those');
   t_eq($for($e), array(), 'a centre without any letters is left out');
   t_eq(count($for(0)), 0, 'the template centre itself is never touched');
   $gone = (int) db_query("select max(c_id) from dh_center")->fetchField() + 1000;   // letters left behind by a removed centre

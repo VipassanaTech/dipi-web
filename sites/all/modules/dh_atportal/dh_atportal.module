@@ -996,6 +996,9 @@ function dh_atportal_review_form($form, &$form_state, $appid )
 		unset($form['action']['#options']['Transfer to Registrar']);
 		$form['action']['#options']['Transfer'] = 'Transfer';
 		$form['transfer_area_teacher'] = array('#type' => 'select', '#options' => $options_area_t, '#title' => $area_teacher_title);
+		// Send back to the Recommending AT with a reason (12 Dec 2026, dh_lc_send_back) - not when one teacher did both reviews.
+		if (!dh_lc_same_name($r['al_recommending'], $r['al_area_at']))
+			$form['action']['#options']['SendBack'] = 'Send back to Recommending AT';
 	}
 	$form['comments'] = array('#type' => 'textarea', '#rows' => 3, '#title' => 'Comments');
 
@@ -1016,6 +1019,11 @@ function dh_atportal_review_form($form, &$form_state, $appid )
 				else if (val == "Rejected")
 				{
 					$("label[for="+a+"]").text("Rejection Reason");
+					$("#"+a).attr("required", true);
+				}
+				else if (val == "SendBack")
+				{
+					$("label[for="+a+"]").text("Why are you sending it back? (the Recommending AT sees this; the student does not)");
 					$("#"+a).attr("required", true);
 				}
 
@@ -1064,6 +1072,11 @@ function dh_atportal_review_form($form, &$form_state, $appid )
 					check_required($(this).attr("id").replace("-action", ""), $(this).val());
 				});
 				$("#edit-sub").click(function(){
+					if ( ($("#edit-action").val() == "SendBack") && ($.trim($("#edit-comments").val()) == "") )
+					{
+						alert("Please write why you are sending it back.");
+						return false;
+					}
 					if ($("#edit-action").val() == "Approved")
 					{
 						if ($("#edit-area-teacher").val() == "")
@@ -1102,6 +1115,8 @@ function dh_atportal_review_form_validate($form, &$form_state)
 {
 	$in = $form_state['input'];
 	$action = isset($in['action']) ? $in['action'] : '';
+	if ($action == 'SendBack' && trim(isset($in['comments']) ? (string) $in['comments'] : '') === '')
+		form_set_error('comments', t('Please write why you are sending it back.'));
 	if (!in_array($action, array('TransferReco', 'Transfer')))
 		return;
 	$cur = db_query("select al_recommending, al_area_at from dh_applicant_lc where al_applicant = :a", array(':a' => arg(2)))->fetchAssoc();
@@ -1145,6 +1160,13 @@ function dh_atportal_review_form_submit($form, &$form_state )
 	// inc/lc-transfer.inc). The Area AT step when the Recommending AT approved and the Area AT has not decided yet.
 	$action = isset($input['action']) ? $input['action'] : '';
 	$steps = db_query("select al_recommending_approved r, al_area_at_approved ar from dh_applicant_lc where al_applicant = :a", array(':a' => arg(2)))->fetchAssoc();
+	// Send back to the Recommending AT (12 Dec 2026): the shared step checks that the Area step is open (dh_lc_send_back).
+	if ($action == 'SendBack')
+	{
+		$out = dh_lc_send_back(arg(2), isset($input['comments']) ? $input['comments'] : '', $user->uid);
+		drupal_set_message(check_plain($out['msg']), $out['ok'] ? 'status' : 'error');
+		drupal_goto(user_access('approve applications on behalf of at') ? "lc-review/all" : "lc-review/me");
+	}
 	$transfer = '';
 	if ($action == 'TransferReco')
 		$transfer = 'reco';

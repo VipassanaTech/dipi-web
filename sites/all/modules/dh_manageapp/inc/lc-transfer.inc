@@ -77,12 +77,63 @@ function dh_lc_transfer_teacher($app_id, $kind, $to, $comment, $uid, $via = '')
 	return array('ok' => TRUE, 'msg' => "Sent to $to for the $role review.");
 }
 
+/* The Area AT sends the application back to the Recommending AT with a reason (owner, 12 Dec 2026): the Recommending AT
+   missed something, or chose the wrong Area AT. One place for the AT Portal, the email review link (dh_lc_transfer_cli,
+   'back') and the centre's search page (_change_status, on behalf of the Area AT):
+     - only while the Area AT decides (Recommending AT approved, Area AT not decided), never when the same teacher did both
+       reviews, and only with a reason;
+     - the Recommending step is Pending again and the Area AT is cleared (NULL: the review-row trigger clears the old Area
+       AT's link code and writes no empty "AreaT Assigned to" line): the Recommending AT chooses an Area AT again;
+     - the reason is saved as the Area AT comment, starting with who sent it back: Sent back by Area AT "X": reason, or
+       Sent back by user "u" on behalf of Area AT "X": reason when someone else did it (shown to the Recommending AT);
+     - status R-ATReview: the Recommending AT gets the usual review email; when it cannot go (no email in DIPI) the
+       application goes to the centre (R-ATTransfer), as for any review email; only when it is with the Recommending AT
+       the student gets "Area AT Sent Back" (both names, never the reason).
+   $uid = who did it; $via 'email' (the Area AT's own link: saved as the Area AT email user) or 'centre' or ''.
+   Returns array('ok' => TRUE|FALSE, 'msg' => what to tell the user). */
+function dh_lc_send_back($app_id, $comment, $uid, $via = '')
+{
+	global $user;
+	$app_id = (int) $app_id;
+	$comment = trim((string) $comment);
+	$cur = db_query("select a.a_center, a.a_status, al.al_recommending, al.al_recommending_approved r, al.al_area_at, al.al_area_at_approved ar
+		from dh_applicant a join dh_applicant_lc al on al.al_applicant = a.a_id where a.a_id = :a", array(':a' => $app_id))->fetchAssoc();
+	if (!$cur)
+		return array('ok' => FALSE, 'msg' => 'This application was not found.');
+	$reco = trim((string) $cur['al_recommending']);
+	$area = trim((string) $cur['al_area_at']);
+	$st = strtolower((string) $cur['a_status']);
+	if (!in_array($st, array('a-atreview', 'errors')) || $cur['r'] != 'Approved' || in_array($cur['ar'], array('Approved', 'Rejected')) || $area === '')
+		return array('ok' => FALSE, 'msg' => 'This application is not waiting for the Area AT, so nothing was changed.');
+	if ($reco === '' || dh_lc_same_name($reco, $area))
+		return array('ok' => FALSE, 'msg' => 'The same teacher did both reviews, so it cannot be sent back. Nothing was changed.');
+	if ($comment === '')
+		return array('ok' => FALSE, 'msg' => 'Please write why you are sending it back. Nothing was changed.');
+
+	$account = ($user && (int) $user->uid === (int) $uid) ? $user : user_load((int) $uid);
+	$own = ($via == 'email') || ($account && dh_lc_same_name(dh_user_at_name($account), $area));
+	$note = $own ? 'Sent back by Area AT "' . $area . '": ' . $comment
+		: 'Sent back by user "' . ($account ? $account->name : '') . '" on behalf of Area AT "' . $area . '": ' . $comment;
+	// a_updated_by first: the review-row trigger writes its Activity Log lines under it.
+	db_update('dh_applicant')->fields(array('a_updated_by' => (int) $uid))->condition('a_id', $app_id)->execute();
+	db_update('dh_applicant_lc')->fields(array('al_recommending_approved' => 'Pending', 'al_area_at' => NULL, 'al_area_at_approved' => 'Pending',
+		'al_area_at_comments' => $note))->condition('al_applicant', $app_id)->execute();
+	// (The reason is in the Activity Log once: the review-row trigger writes "AreaT Commented: Sent back by ...".)
+	logit($cur['a_center'], 'LC Workflow', $app_id, "AreaT $area sent back to RecoAT $reco" . ($via == 'email' ? ' (by email link)' : ''), (int) $uid);
+	update_status_external($app_id, 'R-ATReview', (int) $uid);
+	if (db_query("select a_status from dh_applicant where a_id = :a", array(':a' => $app_id))->fetchField() != 'R-ATReview')
+		return array('ok' => TRUE, 'msg' => "Sent back. $reco has no email in DIPI, so the application went to the centre.");
+	dh_lc_teacher_letter($app_id, 'sentback', $area);
+	return array('ok' => TRUE, 'msg' => "Sent back to $reco for the Recommending AT review.");
+}
+
 /* The email review link (applicant site review-lc.php) runs, from the DIPI root:
      php lc-transfer-trigger.php <application-id> reco|area <new teacher, base64> [comment, base64]
+     php lc-transfer-trigger.php <application-id> back <reason, base64>      (Area AT link: send back, dh_lc_send_back)
    (base64 so a name or comment in any language reaches DIPI unchanged: PHP's shell quoting can drop letters that are
    not plain English when the server's locale is not UTF-8.)
    Like the other email-link actions it may act only on its own open step (the Recommending AT link while that teacher
-   has not decided; the Area AT link after the Recommending AT approved and while the Area AT has not decided), until the
+   has not decided; the Area AT link - also for 'back' - after the Recommending AT approved and while the Area AT has not decided), until the
    day after the course start, saved as the "Reco-AT" / "Area-T" system user.
    Returns array('code' => exit code 0 done / 1 nothing changed, 'out' => one JSON line {"ok":...,"msg":"..."}). */
 function dh_lc_transfer_cli($args)
@@ -90,18 +141,28 @@ function dh_lc_transfer_cli($args)
 	$res = function ($ok, $msg) { return array('code' => $ok ? 0 : 1, 'out' => json_encode(array('ok' => (bool) $ok, 'msg' => $msg))); };
 	$args = array_values((array) $args);
 	if (count($args) < 4)
-		return $res(FALSE, 'Usage: lc-transfer-trigger.php <application-id> reco|area <new teacher, base64> [comment, base64]');
+		return $res(FALSE, 'Usage: lc-transfer-trigger.php <application-id> reco|area <new teacher, base64> [comment, base64] | <application-id> back <reason, base64>');
 	if (!ctype_digit((string) $args[1]))
 		return $res(FALSE, 'The application id must be a number.');
 	$kind = (string) $args[2];
-	if (!in_array($kind, array('reco', 'area'), TRUE))
-		return $res(FALSE, 'The step must be reco or area.');
-	$to = base64_decode((string) $args[3], TRUE);
-	if ($to === FALSE)
-		return $res(FALSE, 'The teacher name could not be read.');
-	$comment = isset($args[4]) ? base64_decode((string) $args[4], TRUE) : '';
-	if ($comment === FALSE)
-		return $res(FALSE, 'The comment could not be read.');
+	if (!in_array($kind, array('reco', 'area', 'back'), TRUE))
+		return $res(FALSE, 'The step must be reco, area or back.');
+	if ($kind == 'back')
+	{
+		$to = '';
+		$comment = base64_decode((string) $args[3], TRUE);
+		if ($comment === FALSE)
+			return $res(FALSE, 'The reason could not be read.');
+	}
+	else
+	{
+		$to = base64_decode((string) $args[3], TRUE);
+		if ($to === FALSE)
+			return $res(FALSE, 'The teacher name could not be read.');
+		$comment = isset($args[4]) ? base64_decode((string) $args[4], TRUE) : '';
+		if ($comment === FALSE)
+			return $res(FALSE, 'The comment could not be read.');
+	}
 	$id = (int) $args[1];
 	$r = db_query("select a.a_status, c.c_start, al.al_recommending_approved r, al.al_area_at_approved ar from dh_applicant a
 		join dh_applicant_lc al on al.al_applicant = a.a_id left join dh_course c on c.c_id = a.a_course where a.a_id = :a", array(':a' => $id))->fetchAssoc();
@@ -114,10 +175,10 @@ function dh_lc_transfer_cli($args)
 	$area_open = ($st == 'a-atreview') || ($st == 'errors' && $r['r'] == 'Approved' && !in_array($r['ar'], array('Approved', 'Rejected')));
 	if ($kind == 'reco' && !$reco_open)
 		return $res(FALSE, 'This review step is already decided, so nothing was changed.');
-	if ($kind == 'area' && !$area_open)
+	if ($kind != 'reco' && !$area_open)
 		return $res(FALSE, $reco_open ? 'This review step is not open yet, so nothing was changed.' : 'This review step is already decided, so nothing was changed.');
 	$uid = (int) db_query("select td_val1 from dh_type_detail where td_type = 'COURSE-APPLICANT' and td_key = :k",
 		array(':k' => $kind == 'reco' ? 'COURSE-R-AT-UID' : 'COURSE-A-AT-UID'))->fetchField();
-	$out = dh_lc_transfer_teacher($id, $kind, $to, $comment, $uid, 'email');
+	$out = $kind == 'back' ? dh_lc_send_back($id, $comment, $uid, 'email') : dh_lc_transfer_teacher($id, $kind, $to, $comment, $uid, 'email');
 	return $res($out['ok'], $out['msg']);
 }

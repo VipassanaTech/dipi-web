@@ -149,7 +149,7 @@ try {
   // ===== review-lc.php: Area AT link
   $a4 = $new('A-ATReview', 'Zzq Recoteacher', 'Approved', 'Zzq Areateacher', 'Pending');
   $p = $page('review-lc.php', array('t' => 'a', 'authcode' => 'zzqAREA' . $a4, 'stage' => '1'));
-  t_eq($radios($p['html']), array('Rejected', 'Approved', 'TransferArea'), 'R14 area link: Reject / Approve / Transfer to another Area AT (no Transfer to Registrar)');
+  t_eq($radios($p['html']), array('Rejected', 'Approved', 'TransferArea', 'SendBack'), 'R14 area link: Reject / Approve / Transfer to another Area AT / Send back to Recommending AT (no Transfer to Registrar)');
   $list = $select($p['html'], 'transfer_teacher');
   t_ok(is_array($list) && in_array('Zzq Otherarea', $list) && !in_array('Zzq Notarea', $list) && !in_array('Zzq Areateacher', $list),
     'R15 ... its teacher list: CAT / Full-T / LC Area teachers, not the present one');
@@ -207,6 +207,33 @@ try {
     && strpos($t, 'Zzq<s>one</s>') !== FALSE && strpos($t, "O'Two") !== FALSE && strpos($t, 'Zzq <em>City</em>') !== FALSE && strpos($t, 'Zzq <u>Course</u> & more') !== FALSE,
     'R34 the applicant\'s name and city and the course name are shown as text');
   t_ok(strpos($p['html'], '<b style="color:green;">SITTING</b>') !== FALSE, 'R35 ... Sitting / Serving keeps its colour');
+
+  // ===== review-lc.php, Area AT link: send back to the Recommending AT (12 Dec 2026)
+  $a10 = $new('A-ATReview', 'Zzq Recoteacher', 'Approved', 'Zzq Areateacher', 'Pending');
+  $p = $page('review-lc.php', array('t' => 'a', 'authcode' => 'zzqAREA' . $a10, 'stage' => '1'));
+  t_ok(strpos($text($p['html']), 'Send back to Recommending AT') !== FALSE, 'R36 the area link names the new choice in words');
+  $p = $page('review-lc.php', array('t' => 'a'), array('authcode' => 'zzqAREA' . $a10, 'stage' => '2', 'status' => 'SendBack', 'comments' => '  '));
+  t_ok(strpos($text($p['html']), 'Please write why you are sending it back. Nothing was changed.') !== FALSE, 'R37 send back without a reason: refused');
+  t_eq(array($row($a10)['a_status'], count($p['calls'])), array('A-ATReview', 0), 'R38 ... nothing changed, DIPI not called');
+  $p = $page('review-lc.php', array('t' => 'a'), array('authcode' => 'zzqAREA' . $a10, 'stage' => '2', 'status' => 'SendBack', 'comments' => "Please check the gap\nbetween the courses"));
+  t_ok(strpos($text($p['html']), 'Thank you. Sent back to Zzq Recoteacher for the Recommending AT review.') !== FALSE, 'R39 send back with a reason: done');
+  $x = $row($a10);
+  t_eq(array($x['a_status'], $x['r'], $x['al_area_at']), array('R-ATReview', 'Pending', NULL), 'R40 ... with the Recommending AT again, Area AT cleared');
+  t_eq($sent($p['cap']), array('r-teacher:' . $lid('Recommending Review'), 'applicant:' . $lid('Area AT Sent Back')), 'R41 ... review email to the Recommending AT, letter to the student');
+  $p = $page('review-lc.php', array('t' => 'a', 'authcode' => 'zzqAREA' . $a10, 'stage' => '1'));
+  t_ok(strpos($text($p['html']), 'This review link is no longer valid') !== FALSE, 'R42 the Area AT\'s old link no longer works');
+  $p = $page('review-lc.php', array('t' => 'r', 'authcode' => $x['ra'], 'stage' => '1'));
+  t_ok(strpos($text($p['html']), 'Area AT Comments Sent back by Area AT "Zzq Areateacher": Please check the gap between the courses Click on one of the below option') !== FALSE,
+    'R43 the Recommending AT\'s link works again and shows why it came back');
+  t_ok(preg_match('/Please check the gap\s*<br ?\/?>\s*between the courses/', $p['html']) === 1, 'R44 ... with its line breaks');
+  t_eq($radios($p['html']), array('Rejected', 'Approved', 'Transfer', 'TransferReco'), 'R45 ... and the usual choices');
+  $p = $page('review-lc.php', array('t' => 'r', 'authcode' => 'zzqRECO' . $a9, 'stage' => '1'));
+  t_ok(strpos($text($p['html']), 'Area AT Comments') === FALSE, 'R46 a first review (never sent back): no Area AT block');
+  $a11 = $new('A-ATReview', 'Zzq Areateacher', 'Approved', 'Zzq Areateacher', 'Pending');
+  $p = $page('review-lc.php', array('t' => 'a', 'authcode' => 'zzqAREA' . $a11, 'stage' => '1'));
+  t_eq($radios($p['html']), array('Rejected', 'Approved', 'TransferArea'), 'R47 the same teacher did both reviews: no "send back"');
+  $p = $page('review-lc.php', array('t' => 'a'), array('authcode' => 'zzqAREA' . $a11, 'stage' => '2', 'status' => 'SendBack', 'comments' => 'x'));
+  t_eq(array($row($a11)['a_status'], count($p['calls'])), array('A-ATReview', 0), 'R48 ... and a hand-made post of it changes nothing');
 
   // ===== choose-teacher.php
   $gone = 'This link cannot be used any more. A teacher may already have been chosen with it, or your application has moved on from this step. If you need help, please contact the centre.';

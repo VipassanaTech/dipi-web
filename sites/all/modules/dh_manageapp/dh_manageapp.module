@@ -1976,6 +1976,17 @@ function _change_status()
 			exit;
 		}
 	}
+	// Send back to the Recommending AT, on behalf of the Area AT (12 Dec 2026): the shared step checks the rest.
+	if ($status == 'SendBack-R-AT')
+	{
+		$res = dh_lc_send_back($app_id, $comment, $user->uid, 'centre');
+		$out['status'] = $res['ok'] ? 'OK' : 'Failed';
+		$out['msg'] = $res['msg'];
+		if ($res['ok'])
+			$out['newstatus'] = (string) db_query("select a_status from dh_applicant where a_id = :a", array(':a' => $app_id))->fetchField();
+		drupal_json_output($out);
+		exit;
+	}
 	if ( $status == 'Approved' || $status == 'R-ATReview')
 	{
 		$q = "select a_status from dh_applicant where a_id=".$app_id;
@@ -2606,7 +2617,9 @@ function generate_conf_no( $app_id )
 	return $new_conf_no;
 }
 
-function update_status_external($app_id, $new_status)
+/* $as_uid (optional): the user the status change is logged under when there is no login, e.g. the Area AT email user for
+   a send-back from the email link (dh_lc_send_back). A login still decides when there is one. */
+function update_status_external($app_id, $new_status, $as_uid = 0)
 {
 	global $user;
 	$row = db_query("select a_status,a_conf_no,a_center,a_course,a_gender,a_old,a_type from dh_applicant where a_id=$app_id")->fetchAssoc();
@@ -2697,6 +2710,8 @@ function update_status_external($app_id, $new_status)
 
 			if ($user->uid > 0)
 				$uid = $user->uid;
+			elseif ($as_uid > 0)
+				$uid = (int) $as_uid;
 			_update_status($app_id, $altered_status , $uid);	
 			if (in_array($new_status, array('Received', 'A-ATReview', 'R-ATReview')))
 			{

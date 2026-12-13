@@ -789,7 +789,7 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 				if (data.app_status == "R-ATReview" || data.app_status == "A-ATReview")
 				{
 					var t = "Rejected-"+data.app_status[0]+"-AT";
-					return "<select id=\"new-status-"+data.aid+"\" name=\"newstatus"+data.aid+"\" class=\"status-select\"><option value=\"\">Choose</option><option value=\"Approved\">Approved</option><option value=\""+t+"\">Rejected</option><option value=\"Cancelled\">Cancelled</option><option value=\"Custom\">Custom</option></select><div class=\"sub-letter-"+data.aid+"\" subletter=\"\"></div><button type=\"button\" class=\"update-status\" id=\"btn-"+data.aid+"\">Update</button>";
+					return "<select id=\"new-status-"+data.aid+"\" name=\"newstatus"+data.aid+"\" class=\"status-select\"><option value=\"\">Choose</option><option value=\"Approved\">Approved</option><option value=\""+t+"\">Rejected</option>"+(data.app_status == "A-ATReview" ? "<option value=\"SendBack-R-AT\">Send back to R-AT</option>" : "")+"<option value=\"Cancelled\">Cancelled</option><option value=\"Custom\">Custom</option></select><div class=\"sub-letter-"+data.aid+"\" subletter=\"\"></div><button type=\"button\" class=\"update-status\" id=\"btn-"+data.aid+"\">Update</button>";
 				}
 				else if (data.app_status == "R-ATTransfer")
 				{
@@ -1022,7 +1022,8 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 				   approving the Recommending step also the Area teacher (the server checks the same). */
 				function dhLcIsReviewDecision(rd, s)
 				{
-					return ["Approved", "Rejected-R-AT", "Rejected-A-AT"].indexOf(s) >= 0 && ["R-ATReview", "A-ATReview"].indexOf(rd.app_status) >= 0;
+					return (["Approved", "Rejected-R-AT", "Rejected-A-AT"].indexOf(s) >= 0 && ["R-ATReview", "A-ATReview"].indexOf(rd.app_status) >= 0)
+						|| (s == "SendBack-R-AT" && rd.app_status == "A-ATReview");
 				}
 				function dhLcMissingTeacherMsg(rd, s)
 				{
@@ -1043,6 +1044,29 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 					var reject = (s != "Approved");
 					var esc = function (t) { return $("<div/>").text(t).html(); };
 					var who = at ? "&quot;" + esc(at) + "&quot;" : "the teacher";
+					/* Send back to the Recommending AT (12 Dec 2026): the reason is needed; the Recommending AT sees it, the
+					   student does not (the student is only told the application is with the Recommending AT again). */
+					if (s == "SendBack-R-AT")
+					{
+						$.confirm({
+							title: "Send back to the Recommending AT",
+							content: "<form class=\"formName\"><div class=\"form-group\">"
+								+ "<label>Why is it sent back? (needed)</label>"
+								+ "<textarea class=\"form-control lc-review-comment\" rows=\"3\"></textarea>"
+								+ "<p style=\"margin:6px 0 0;color:#555;font-size:12px\">The Recommending AT " + esc($.trim(rd.reco_t || "")) + " sees this; the student does not. "
+								+ "It starts with: <i>Sent back by user &quot;" + esc(dhUserName) + "&quot; on behalf of Area AT " + who + ":</i></p>"
+								+ (atSelect ? "<p style=\"margin:6px 0 0;font-weight:bold\">Then press Update to send it back.</p>" : "") + "</div></form>",
+							buttons: {
+								ok: { text: atSelect ? "OK" : "Send back", btnClass: "btn-blue", action: function () {
+									var c = $.trim(this.$content.find(".lc-review-comment").val());
+									if (!c) { $.alert("Please write why it is sent back."); return false; }
+									send(c);
+								}},
+								cancel: function () {}
+							}
+						});
+						return;
+					}
 					$.confirm({
 						title: (reject ? "Reject" : "Approve") + " the " + step + " review",
 						content: "<form class=\"formName\"><div class=\"form-group\">"

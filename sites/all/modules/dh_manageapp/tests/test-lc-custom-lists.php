@@ -26,7 +26,7 @@ function tl_input($html, $id) { return preg_match('/<select[^>]*id="' . $id . '(
 
 echo "LC Automatic is a letter category, not an applicant status\n";
 t_eq($AUTO, 'LC Automatic', 'the status is "LC Automatic"');
-t_eq(count(dh_letter_lc_names()), 8, 'it is for the eight LC letters DIPI finds by name (not the two review letters)');
+t_eq(count(dh_letter_lc_names()), 9, 'it is for the nine LC letters DIPI finds by name (not the two review letters; the ninth, Area AT Sent Back, since 12 Dec 2026)');
 t_eq((int) db_query("select count(*) from dh_type_detail where td_key = :s or td_val1 = :s", array(':s' => $AUTO))->fetchField(), 0,
   'it is not in the status table, so no applicant status list (search filter, status choice, LC statuses) shows it');
 $_GET['q'] = 'letters/9900001/add';

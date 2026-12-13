@@ -2,8 +2,8 @@
 /**
  * Long-course (LC) letter protection.
  *
- * Ten letters per centre drive the LC approval process (seven, plus three teacher-change letters to the student since
- * 21 Nov 2026). DIPI finds the two review letters (to
+ * Eleven letters per centre drive the LC approval process (seven, plus three teacher-change letters to the student since
+ * 21 Nov 2026, plus "Area AT Sent Back" since 12 Dec 2026). DIPI finds the two review letters (to
  * the ATs) by status and the other five by exact name. Their name, status, course type and
  * active/inactive state are locked for everyone in the screens (owner decision, 1 Nov 2026); only
  * an approved script changes them. Every screen and save path asks this file.
@@ -39,6 +39,8 @@ function dh_letter_lc_roles()
 			'purpose' => 'Sent to the student when the application is passed to another area AT. Use [PreviousAreaTeacher] and [AreaTeacher].'),
 		'r_returned' => array('event' => NULL, 'name' => 'Recommending AT Returned', 'to' => 'the student',
 			'purpose' => 'Sent to the student when the application comes back to the centre without the recommending AT\'s approval. Keep [ChooseTeacherLink] in the text: with it the student can choose another teacher.'),
+		'a_sent_back' => array('event' => NULL, 'name' => 'Area AT Sent Back', 'to' => 'the student',
+			'purpose' => 'Sent to the student when the area AT sends the application back to the recommending AT. Use [PreviousAreaTeacher] and [RecommendingAT]. It never shows the area AT\'s reason.'),
 	);
 }
 
@@ -179,11 +181,12 @@ function dh_letter_choose_link($code)
      'reco'     Recommending AT Changed   ($previous = the former recommending AT)
      'area'     Area AT Changed           ($previous = the former area AT)
      'returned' Recommending AT Returned  (with a new one-time code for [ChooseTeacherLink])
+     'sentback' Area AT Sent Back         ($previous = the area AT who sent it back; never their reason)
    Found by exact name at the applicant's centre. When a centre has no such letter: logged like the other LC letters;
    for 'returned' the centre's own letter for the R-ATTransfer status is sent instead, as before (2 centres have one). */
 function dh_lc_teacher_letter($app_id, $kind, $previous = '')
 {
-	$names = array('reco' => 'Recommending AT Changed', 'area' => 'Area AT Changed', 'returned' => 'Recommending AT Returned');
+	$names = array('reco' => 'Recommending AT Changed', 'area' => 'Area AT Changed', 'returned' => 'Recommending AT Returned', 'sentback' => 'Area AT Sent Back');
 	$centre = db_query("select a_center from dh_applicant where a_id = :a", array(':a' => $app_id))->fetchField();
 	$lid = dh_letter_by_name($centre, $names[$kind]);
 	if (!$lid)
@@ -196,7 +199,7 @@ function dh_lc_teacher_letter($app_id, $kind, $previous = '')
 	$extra = array();
 	if ($kind == 'reco')
 		$extra['prev_reco'] = $previous;
-	elseif ($kind == 'area')
+	elseif ($kind == 'area' || $kind == 'sentback')
 		$extra['prev_area'] = $previous;
 	else
 	{

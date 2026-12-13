@@ -164,9 +164,9 @@ try {
 
   // bad input to the command-line entry
   foreach (array(
-      array('E30 no application id', array('lc-transfer-trigger.php'), 'Usage: lc-transfer-trigger.php <application-id> reco|area <new teacher, base64> [comment, base64]'),
+      array('E30 no application id', array('lc-transfer-trigger.php'), 'Usage: lc-transfer-trigger.php <application-id> reco|area <new teacher, base64> [comment, base64] | <application-id> back <reason, base64>'),
       array('E31 an id that is not a number', array('lc-transfer-trigger.php', '12x', 'reco', base64_encode('Zzq Othereco')), 'The application id must be a number.'),
-      array('E32 an unknown step', array('lc-transfer-trigger.php', (string) $a2, 'both', base64_encode('Zzq Othereco')), 'The step must be reco or area.'),
+      array('E32 an unknown step', array('lc-transfer-trigger.php', (string) $a2, 'both', base64_encode('Zzq Othereco')), 'The step must be reco, area or back.'),
       array('E33 an application that does not exist', array('lc-transfer-trigger.php', '999999999', 'reco', base64_encode('Zzq Othereco')), 'This application was not found.'),
       array('E33b a teacher name that is not base64', array('lc-transfer-trigger.php', (string) $a2, 'reco', 'Zzq Othereco!'), 'The teacher name could not be read.'),
       array('E33c a comment that is not base64', array('lc-transfer-trigger.php', (string) $a2, 'reco', base64_encode('Zzq Othereco'), 'not base64!'), 'The comment could not be read.'),
