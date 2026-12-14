@@ -953,6 +953,11 @@ function dh_atportal_review_form($form, &$form_state, $appid )
 	if ($reco_done && $area_done)
 		return $form;
 
+	// The Area AT step only after the Recommending AT approved (13 Dec 2026). A rejected application could carry an Area AT
+	// name (the old page saved the Area AT picked before the teacher switched to Reject), and Approve there moved it to Received.
+	if ($reco_done && $r['al_recommending_approved'] != 'Approved')
+		return $form;
+
 	// Only the teachers of this application (or an LC Admin for them) decide here. The centre team's form (role "LC
 	// Admin For Center") was retired on 21 Nov 2026: re-saving it undid confirmations and re-sent rejection letters;
 	// centre users decide from the DIPI search page (Change Status, with the "on behalf of" comment).
@@ -1027,10 +1032,13 @@ function dh_atportal_review_form($form, &$form_state, $appid )
 					$("#"+a).attr("required", true);
 				}
 
+				/* A box hidden here is also emptied (13 Dec 2026): the browser still sends a hidden box, and DIPI must get only
+				   what the teacher can see. */
 				if ((val != "Approved") && (sel == "edit"))
 				{
 					$("#edit-area-teacher").attr("required", false);
-					$(".form-item-area-teacher").hide();	
+					$("#edit-area-teacher").val("").trigger("change");
+					$(".form-item-area-teacher").hide();
 				}
 				else if ((val == "Approved") && (sel == "edit"))
 				{
@@ -1046,6 +1054,7 @@ function dh_atportal_review_form($form, &$form_state, $appid )
                 else if ((val != "Transfer"))
                 {
                     $("#edit-transfer-area-teacher").attr("required", false);
+                    $("#edit-transfer-area-teacher").val("").trigger("change");
                     $(".form-item-transfer-area-teacher").hide();
                 }
 
@@ -1057,6 +1066,7 @@ function dh_atportal_review_form($form, &$form_state, $appid )
                 else if (val != "TransferReco")
                 {
                     $("#edit-transfer-reco-teacher").attr("required", false);
+                    $("#edit-transfer-reco-teacher").val("").trigger("change");
                     $(".form-item-transfer-reco-teacher").hide();
                 }
 			}
@@ -1114,12 +1124,30 @@ function dh_atportal_review_form($form, &$form_state, $appid )
 function dh_atportal_review_form_validate($form, &$form_state)
 {
 	$in = $form_state['input'];
-	$action = isset($in['action']) ? $in['action'] : '';
+	$action = isset($in['action']) ? (string) $in['action'] : '';
+	$cur = db_query("select al_recommending, al_recommending_approved, al_area_at from dh_applicant_lc where al_applicant = :a", array(':a' => arg(2)))->fetchAssoc();
+	// DIPI does what "Action" says (13 Dec 2026). The page hides the teacher boxes that do not belong to the chosen Action
+	// but the browser still sends them, so a box is used only with its own Action. Only the Recommending step's page has
+	// the Area AT box (area_teacher); the Area step's choices are Approve, Reject, Transfer and Send back.
+	$reco_step = isset($in['area_teacher']);
+	$choices = $reco_step ? array('Approved', 'Rejected', 'Transfer to Registrar', 'TransferReco', 'ApproveOwnApplication') : array('Approved', 'Rejected', 'Transfer', 'SendBack');
+	if (!in_array($action, $choices, TRUE))
+	{
+		form_set_error('action', t('Please choose an Action.'));
+		return;
+	}
+	if ($reco_step && $action == 'Approved' && trim((string) $in['area_teacher']) === '')
+		form_set_error('area_teacher', t('Please select the Area teacher.'));
+	// The Area step only after the Recommending AT approved (Send back checks the same in dh_lc_send_back, with its own message).
+	if (!$reco_step && $action != 'SendBack' && (!$cur || $cur['al_recommending_approved'] != 'Approved'))
+	{
+		form_set_error('action', t('The Recommending AT has not approved this application, so the Area AT cannot decide it. Nothing was changed.'));
+		return;
+	}
 	if ($action == 'SendBack' && trim(isset($in['comments']) ? (string) $in['comments'] : '') === '')
 		form_set_error('comments', t('Please write why you are sending it back.'));
 	if (!in_array($action, array('TransferReco', 'Transfer')))
 		return;
-	$cur = db_query("select al_recommending, al_area_at from dh_applicant_lc where al_applicant = :a", array(':a' => arg(2)))->fetchAssoc();
 	$norm = function ($v) { return strtolower(preg_replace('/\s+/', ' ', trim((string) $v))); };
 	if ($action == 'TransferReco')
 	{
@@ -1167,11 +1195,20 @@ function dh_atportal_review_form_submit($form, &$form_state )
 		drupal_set_message(check_plain($out['msg']), $out['ok'] ? 'status' : 'error');
 		drupal_goto(user_access('approve applications on behalf of at') ? "lc-review/all" : "lc-review/me");
 	}
+	// A transfer only when the teacher chose Transfer (13 Dec 2026): a teacher left in the hidden Transfer box after switching
+	// to Approve or Reject used to transfer the application instead.
 	$transfer = '';
 	if ($action == 'TransferReco')
 		$transfer = 'reco';
-	elseif ($action != 'ApproveOwnApplication' && !empty($input['transfer_area_teacher']) && $steps && $steps['r'] == 'Approved' && $steps['ar'] == 'Pending')
+	elseif ($action == 'Transfer')
+	{
+		if (!($steps && $steps['r'] == 'Approved' && $steps['ar'] == 'Pending'))
+		{
+			drupal_set_message(t('This application is not waiting for the Area AT, so nothing was changed.'), 'error');
+			drupal_goto(user_access('approve applications on behalf of at') ? "lc-review/all" : "lc-review/me");
+		}
 		$transfer = 'area';
+	}
 	if ($transfer)
 	{
 		$out = dh_lc_transfer_teacher(arg(2), $transfer, $transfer == 'reco' ? $input['transfer_reco_teacher'] : $input['transfer_area_teacher'],
@@ -1198,13 +1235,12 @@ function dh_atportal_review_form_submit($form, &$form_state )
             $app['al_area_at_comments'] = "Self approved by AT.";
             $update_ac_teacher_code = true;
         }
-        elseif (isset($input['transfer_area_teacher']) && $input['transfer_area_teacher'])
-        {
-            $app['al_area_at'] = $input['transfer_area_teacher'];
-        }
 		elseif (isset($input['area_teacher']))
 		{
-			$app['al_area_at'] = $input['area_teacher'];
+			// The Recommending step. The Area AT is saved only with an approval (13 Dec 2026): it used to be saved with a
+			// rejection too, when one was picked before the teacher switched from Approve.
+			if ($input['action'] == 'Approved')
+				$app['al_area_at'] = $input['area_teacher'];
 			$app['al_recommending_approved'] = $input['action'];
 			$app['al_recommending_comments'] = dh_lc_review_comment($input['action'], $cur_ats['al_recommending'], $input['comments']);
 		}
