@@ -77,17 +77,7 @@ function at_course_list_form($form, &$form_state)
 	);
 	
 
-	$center = db_query("select concat('ce-', c_id), c_name from dh_center where c_mute=0")->fetchAllKeyed();
-	$country = db_query("select concat('cy-', cy.c_id), cy.c_name from dh_center c left join dh_country cy on (c.c_country=cy.c_code)")->fetchAllKeyed();
-	$state = db_query("select concat('st-', st.s_id), st.s_name from dh_center c left join dh_state st on (c.c_state=st.s_code AND c.c_country=st.s_country) ")->fetchAllKeyed();
-	$city = db_query("select concat('ci-', ci.c_id), ci.c_name from dh_center c left join dh_city ci on (c.c_city=ci.c_id)")->fetchAllKeyed();
-
-	$loc_options = array (
-		"Center" => $center,
-		"Country" => $country,
-		"State" => $state,
-		"City" => $city,
-	);
+	$loc_options = dh_at_location_options();
 
 
 	$course_type = db_query("select td_key, td_val1 from `dh_type_detail` where td_type='course-type'")->fetchAllKeyed();
