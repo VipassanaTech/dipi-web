@@ -1391,19 +1391,20 @@ function dh_ma_applicant_form_submit($form, &$form_state)
 	}
 	else
 	{
+		$course_type = db_query("SELECT td_val3 FROM dh_course left join dh_type_detail on c_course_type=td_id where c_id=:c_id", array('c_id'=>arg(3)))->fetchField();
+
 		if ($app['a_source'] <> 'Manual' )
 			$app['a_status'] =  'Received';
-		else
+		// A long course waits for the AT reviews (R-ATReview below): no confirmation number until it is really confirmed.
+		elseif ($course_type <> 'LC')
 		{
 			$status_confirmed = db_query("select td_val1 from dh_type_detail where td_type='COURSE-SYSTEM-STATUS' and td_key='STATUS-CONFIRMED'")->fetchField();
 			$new_conf_no = $new.db_query("select nextval1('".arg(3)."-$new')")->fetchField();
 			$app['a_status'] =  $status_confirmed;
-			$app['a_conf_no'] = $new_conf_no; 
+			$app['a_conf_no'] = $new_conf_no;
 		}
 		$app['a_center'] = arg(2);
 		$app['a_course'] = arg(3);
-
-		$course_type = db_query("SELECT td_val3 FROM dh_course left join dh_type_detail on c_course_type=td_id where c_id=:c_id", array('c_id'=>$app['a_course']))->fetchField();
 
 		if ($course_type == 'LC')
 			$app['a_status'] =  'R-ATReview';
