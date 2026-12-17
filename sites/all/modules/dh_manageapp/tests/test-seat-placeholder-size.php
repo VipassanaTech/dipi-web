@@ -27,4 +27,10 @@ t_eq(array($card_w, $card_h), array(142, 83), 'seat card outer size');
 $ph = ps_rule($css, '.dh-seat-ph');
 t_eq(isset($ph['box-sizing']) ? $ph['box-sizing'] : '', 'border-box', 'placeholder is border-box');
 t_eq(array(ps_px($ph['width']), ps_px($ph['height'])), array($card_w, $card_h), 'placeholder is exactly a card in size');
+
+// A seat in the grids is border-box at the same outer size, so zooming out cannot make it wider
+// (tests/test-seat-page-zoom.php draws it in Chrome).
+$grid = ps_rule($css, '.sortable-m .ui-state-default, .sortable-f .ui-state-default, .bg-table-m .ui-state-default, .bg-table-f .ui-state-default');
+t_eq(isset($grid['box-sizing']) ? $grid['box-sizing'] : '', 'border-box', 'grid seat is border-box');
+t_eq(array(ps_px(isset($grid['width']) ? $grid['width'] : ''), ps_px(isset($grid['height']) ? $grid['height'] : '')), array($card_w, $card_h), 'grid seat has the card outer size (same as the placeholder)');
 t_done();

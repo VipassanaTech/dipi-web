@@ -57,6 +57,23 @@ ul {
 	border: 1px solid #000000;
 }
 
+/* A seat in the grids is always exactly 142 x 83 px on the outside, borders
+   included (border-box). Inside it is still 140 x 76 + the 5px top padding, the
+   same as the .ui-state-default rule above, so at 100% nothing moves. With the
+   normal content-box the 1px borders were added OUTSIDE that size, and a border
+   cannot be thinner than one screen dot: when the browser was zoomed out (or
+   the section PDF shrank the plan) each seat came out a little wider than
+   142px, a full row no longer fitted its list (cols x 142 + 6 px) and the last
+   seat dropped to the next row, moving every row by one seat. The drag
+   placeholder (.dh-seat-ph) has the same outer size.
+   tests/test-seat-page-zoom.php and test-seat-pdf-row-wrap.php check this. */
+.sortable-m .ui-state-default, .sortable-f .ui-state-default, .bg-table-m .ui-state-default, .bg-table-f .ui-state-default {
+	-webkit-box-sizing: border-box;
+	box-sizing: border-box;
+	width: 142px;
+	height: 83px;
+}
+
 /* Drag-and-drop: seat-sized "drop here" target (jQuery UI sortable placeholder).
    It must be EXACTLY a card's outer size: a card is 140 + 2 border = 142px wide and
    76 + 5 padding + 2 border = 83px tall. (jQuery UI does not resize it, because this
