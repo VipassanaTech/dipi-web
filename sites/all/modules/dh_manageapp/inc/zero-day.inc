@@ -1867,6 +1867,27 @@ function dh_seat_plan_header($title_html, $title_class = 'teacher-seat')
 }
 
 /**
+ * Extra room in each seat-grid row for the section PDF. The PDF shrinks the plan
+ * with CSS zoom, but wkhtmltopdf keeps each seat's 1px left and right borders at
+ * full size, so a shrunk seat is about 2*(1-zoom) px wider than its share. A grid
+ * row (dh_render_seat_grid: cols*142 + 6 px) has only 6px to spare, so a wide
+ * grid then held one seat fewer per row: the first seat was left empty and every
+ * row moved by one seat. This widens each grid list (seat numbers and people
+ * alike, so they stay lined up) by ceil(2*(1-zoom)/zoom) + 1 px per seat. Only
+ * when the plan is shrunk; the page itself is never changed.
+ */
+function dh_seat_pdf_grid_slack($html, $zoom)
+{
+	if ($zoom >= 1 || $zoom <= 0)
+		return $html;
+	$per_seat = (int) ceil(2 * (1 - $zoom) / $zoom) + 1;
+	return preg_replace_callback('#(<ul class="(?:sortable|bg-table)-[mf]" style="width:)(\d+)px#', function ($m) use ($per_seat) {
+		$cols = max(1, (int) round(((int) $m[2] - 6) / 142));
+		return $m[1].((int) $m[2] + $cols * $per_seat).'px';
+	}, $html);
+}
+
+/**
  * Print ONE section (Male, Female, or one group x gender) of a seating plan as a
  * real A4 PDF, scaled to fill the sheet. Renders the WHOLE plan exactly as the
  * on-screen page (identical HTML/CSS, so seat cells, name truncation and chowky
@@ -1987,7 +2008,7 @@ function dh_seating_section_pdf()
 		$page_h = ($orientation == 'Landscape') ? $short : $long;
 		$pad_top  = round(max(0, ($page_h - $h_pt * $zoom) / 2), 1);
 		$pad_left = round(max(0, ($page_w - $w_pt * $zoom) / 2), 1);
-		$full = preg_replace('#</head>#i', $mk_css($zoom, $pad_top, $pad_left, $title_w) . '</head>', $html, 1);
+		$full = preg_replace('#</head>#i', $mk_css($zoom, $pad_top, $pad_left, $title_w) . '</head>', dh_seat_pdf_grid_slack($html, $zoom), 1);
 		if ($node->getAttribute('data-section-title') !== '')
 			$full = preg_replace('#<head>#i', '<head><meta charset="utf-8">', $full, 1);   // hall tail has a UTF-8 middle dot
 		create_pdf_from_html_a4($full, $tmp, $orientation);
@@ -2018,7 +2039,7 @@ function dh_seating_section_pdf()
 		$zoom = round($zoom, 3);
 		$pad_top  = round(max(0, ($best['Hc'] - $h_pt * $zoom) / 2), 1);
 		$pad_left = round(max(0, ($best['Wc'] - $w_pt * $zoom) / 2), 1);
-		$full = preg_replace('#</head>#i', $mk_css($zoom, $pad_top, $pad_left, $title_w) . '</head>', $html, 1);
+		$full = preg_replace('#</head>#i', $mk_css($zoom, $pad_top, $pad_left, $title_w) . '</head>', dh_seat_pdf_grid_slack($html, $zoom), 1);
 		if ($node->getAttribute('data-section-title') !== '')
 			$full = preg_replace('#<head>#i', '<head><meta charset="utf-8">', $full, 1);   // hall tail has a UTF-8 middle dot
 
