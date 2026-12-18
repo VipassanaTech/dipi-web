@@ -3,9 +3,9 @@
 -- ALGORITHM=INSTANT, STOP: never drop the clause (dh_student is millions of rows).
 -- Undo: 2026-12-18-dhammareg-schema-rollback.sql
 -- Drupal forces a strict session sql_mode; dh_student.s_updated has a zero-date default, so any MODIFY on dh_student fails 1067.
--- The session mode is relaxed here and restored at the end (the last statement).
+-- The session mode keeps STRICT_TRANS_TABLES and drops only NO_ZERO_DATE / NO_ZERO_IN_DATE (what the 1067 needs); restored at the end.
 SET @dreg_mode = @@SESSION.sql_mode;
-SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION';
+SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';
 ALTER TABLE dh_course MODIFY from_migration enum('Yes','No','DhammaReg') NULL DEFAULT 'No', ALGORITHM=INSTANT;
 ALTER TABLE dh_student MODIFY from_migration_script enum('Yes','No','DhammaReg') NULL DEFAULT 'No', ALGORITHM=INSTANT;
 CREATE TABLE IF NOT EXISTS dh_import_log (
