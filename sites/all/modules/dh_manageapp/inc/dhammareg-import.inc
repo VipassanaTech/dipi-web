@@ -716,3 +716,97 @@ function dh_dreg_import($sel, $people, $opts = array())
 	}
 	return $sum;
 }
+
+/* ---------- Undo ---------- */
+
+/* Undo one import batch. Dry run (default): counts only. Apply: first the student records (dh_backfill_undo:
+   removes the students the batch made and puts back the boxes it filled), then the batch's applications with all
+   their rows, then its courses that are left empty. Kept, so no staff work is lost: an application changed since
+   (a_updated set, a_updated_by not the import's user, or a review by another user) with all its rows, and a course
+   that still has applications, teachers or student course records. */
+function dh_dreg_undo($batch, $apply, $uid)
+{
+	$r = array('log_rows' => db_query('select il_table, count(*) from dh_import_log where il_batch = :b group by il_table', array(':b' => $batch))->fetchAllKeyed());
+	$changed = '(a_updated is not null or a_updated_by <> :u1 or exists (select 1 from dh_applicant_reviews where ar_applicant = a_id and ar_user <> :u2))';
+	if (!$apply)
+	{
+		$r['students'] = dh_backfill_undo($batch, FALSE);
+		$r['applications_kept'] = (int) db_query("select count(*) from dh_import_log join dh_applicant on a_id = il_row where il_batch = :b
+			and il_table = 'dh_applicant' and $changed", array(':b' => $batch, ':u1' => $uid, ':u2' => $uid))->fetchField();
+		return $r;
+	}
+	$r['students'] = dh_backfill_undo($batch, TRUE);
+	$r += array('applications_deleted' => 0, 'applications_kept' => 0, 'courses_deleted' => 0, 'courses_kept' => 0);
+	$last = 0;
+	do
+	{
+		$chunk = db_query("select il_id, il_row, il_key from dh_import_log where il_batch = :b and il_table = 'dh_applicant' and il_id > :last order by il_id limit 500",
+			array(':b' => $batch, ':last' => $last))->fetchAll();
+		if (!$chunk)
+			break;
+		$last = end($chunk)->il_id;
+		$ids = array();
+		foreach ($chunk as $l)
+			$ids[(int) $l->il_row] = $l->il_key;
+		$kept = db_query("select a_id from dh_applicant where a_id in (:ids) and $changed", array(':ids' => array_keys($ids), ':u1' => $uid, ':u2' => $uid))->fetchCol();
+		foreach ($kept as $k)
+			unset($ids[(int) $k]);
+		$r['applications_kept'] += count($kept);
+		if (!$ids)
+			continue;
+		$a = array_keys($ids);
+		$txn = db_transaction();
+		try
+		{
+			$rev = db_query('select ar_id from dh_applicant_reviews where ar_applicant in (:a)', array(':a' => $a))->fetchCol();
+			if ($rev)
+			{
+				db_delete('dh_applicant_reviews')->condition('ar_id', $rev, 'IN')->execute();
+				db_delete('dh_import_log')->condition('il_batch', $batch)->condition('il_table', 'dh_applicant_reviews')->condition('il_row', $rev, 'IN')->execute();
+			}
+			db_delete('dh_applicant_course')->condition('ac_applicant', $a, 'IN')->execute();
+			db_delete('dh_applicant_extra')->condition('ae_applicant', $a, 'IN')->execute();
+			db_delete('dh_applicant_attended')->condition('aa_applicant', $a, 'IN')->execute();
+			db_delete('dh_log')->condition('l_module', 'Applicant')->condition('l_identifier', $a, 'IN')->condition('l_user', (int) $uid)->execute();
+			db_delete('dh_applicant')->condition('a_id', $a, 'IN')->execute();
+			db_delete('dh_import_log')->condition('il_batch', $batch)
+				->condition('il_table', array('dh_applicant', 'dh_applicant_attended', 'dh_applicant_extra', 'dh_applicant_course'), 'IN')
+				->condition('il_key', array_values($ids), 'IN')->execute();
+		}
+		catch (Throwable $t)
+		{
+			$txn->rollback();
+			throw $t;
+		}
+		unset($txn);
+		$r['applications_deleted'] += count($a);
+	}
+	while (count($chunk) == 500);
+	foreach (db_query("select il_id, il_row from dh_import_log where il_batch = :b and il_table = 'dh_course'", array(':b' => $batch))->fetchAll() as $l)
+	{
+		$cid = (int) $l->il_row;
+		if (db_query('select 1 from dh_applicant where a_course = :c limit 1', array(':c' => $cid))->fetchField()
+			|| db_query('select 1 from dh_course_teacher where ct_course = :c limit 1', array(':c' => $cid))->fetchField()
+			|| db_query('select 1 from dh_student_course where sc_course = :c limit 1', array(':c' => $cid))->fetchField())
+		{
+			$r['courses_kept']++;
+			continue;
+		}
+		$txn = db_transaction();
+		try
+		{
+			db_delete('dh_course_stat')->condition('cs_course', $cid)->execute();
+			db_delete('dh_course_log')->condition('crl_course', $cid)->execute();
+			db_delete('dh_course')->condition('c_id', $cid)->execute();
+			db_delete('dh_import_log')->condition('il_id', $l->il_id)->execute();
+		}
+		catch (Throwable $t)
+		{
+			$txn->rollback();
+			throw $t;
+		}
+		unset($txn);
+		$r['courses_deleted']++;
+	}
+	return $r;
+}
