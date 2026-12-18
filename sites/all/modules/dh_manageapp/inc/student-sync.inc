@@ -521,9 +521,31 @@ function dh_course_sync($course_id, $opts = array())
 			{
 				if (!$newer)                                       // a later course already gave this student their numbers: keep them
 				{
+					$was = NULL; $merged = FALSE;
+					if ($opts['fill_only'] && $pre_sid)
+					{
+						// fill_only (the DhammaReg import): that application carries no 30/45/60/spl/tsc/teacher/service numbers, so a plain
+						// replace would zero an existing student's real counts. Merge: a count never goes down; a stored first course stays.
+						$was = db_query('select * from dh_student_course_input where sci_id = :i', array(':i' => $sci_id))->fetchAssoc();
+						if ($was)
+						{
+							$merged = TRUE;
+							foreach ($sci as $k => $v)
+							{
+								if (substr($k, 0, 10) == 'sci_first_')
+								{
+									if (!in_array($was[$k], array('', NULL, '0', 0), TRUE))
+										$sci[$k] = $was[$k];
+								}
+								elseif ((int) $was[$k] > (int) $v)
+									$sci[$k] = $was[$k];
+							}
+						}
+					}
 					if ($opts['batch'])
 					{
-						$was = db_query('select * from dh_student_course_input where sci_id = :i', array(':i' => $sci_id))->fetchAssoc();
+						if ($was === NULL)
+							$was = db_query('select * from dh_student_course_input where sci_id = :i', array(':i' => $sci_id))->fetchAssoc();
 						$chg = array();
 						foreach ($sci as $k => $v)
 							if ($was && !dh_value_same($was[$k], $v))
@@ -531,7 +553,17 @@ function dh_course_sync($course_id, $opts = array())
 						if ($chg)
 							dh_student_log(array('sl_student' => $sid, 'sl_applicant' => $r['a_id'], 'sl_action' => 'sci-updated', 'sl_old' => json_encode($was), 'sl_new' => json_encode($chg)) + $log);
 					}
-					db_update('dh_student_course_input')->fields($sci)->condition('sci_id', $sci_id)->execute();
+					if ($merged)                                   // fill_only merge: write only what changed (nothing changed = no update)
+					{
+						$chg = array();
+						foreach ($sci as $k => $v)
+							if (!dh_value_same($was[$k], $v))
+								$chg[$k] = $v;
+						if ($chg)
+							db_update('dh_student_course_input')->fields($chg)->condition('sci_id', $sci_id)->execute();
+					}
+					else
+						db_update('dh_student_course_input')->fields($sci)->condition('sci_id', $sci_id)->execute();
 				}
 			}
 			else
@@ -738,7 +770,7 @@ function dh_attended_mail_note($type, $id, $event)
 function dh_backfill_courses($batch, $migrated = array(335, 343, 344))
 {
 	$base = "from dh_course c join dh_type_detail td on td.td_id = c.c_course_type where c.c_finalized = 1 and c.c_deleted = 0 and td.td_key <> '1-DayOSC'
-		and exists (select 1 from dh_applicant a0 where a0.a_course = c.c_id)";
+		and ifnull(c.from_migration, 'No') <> 'DhammaReg' and exists (select 1 from dh_applicant a0 where a0.a_course = c.c_id)";
 	$att = "(select count(*) from dh_applicant a where a.a_course = c.c_id and a.a_attended = 1 and a.a_type in ('Student', 'Sevak'))";
 	$has = 'exists (select 1 from dh_student_course sc where sc.sc_course = c.c_id)';
 	switch ((int) $batch)
