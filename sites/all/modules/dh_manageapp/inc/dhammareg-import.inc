@@ -437,3 +437,49 @@ function dh_dreg_review_html($c)
 {
 	return '<p><strong>From DhammaReg (old system):</strong><br>' . nl2br(check_plain(trim($c)), FALSE) . '</p>';
 }
+
+/* ---------- Student records ---------- */
+
+/* The sync's letter function during the import: a letter must never be sent, so any try is an error. */
+function dh_dreg_no_mail($type, $a_id, $event)
+{
+	throw new Exception('The DhammaReg import never sends letters');
+}
+
+/* The course already has its DhammaReg student-record note (written only when its sync had no errors). */
+function dh_dreg_course_synced($cid)
+{
+	return (bool) db_query("select 1 from dh_course_log where crl_course = :c and crl_field = 'finalize_summary' and crl_new like 'DhammaReg import %' limit 1",
+		array(':c' => $cid))->fetchField();
+}
+
+/* Student records for one imported course through DIPI's own sync: email off, everyone dated as mailed, no files,
+   existing students only get empty boxes filled (fill_only). New students get the DhammaReg mark. A 1-Day course
+   gets no student records (like every 1-Day course in DIPI), only its note. Returns the sync counts + students_new. */
+function dh_dreg_sync_course($cid, $batch, $uid, $mail_fn)
+{
+	$s = array('students' => 0, 'students_new' => 0, 'errors' => 0, 'mail_failed' => 0, 'emails' => 0);
+	if (!lock_acquire(dh_finalize_lock_name($cid), 3600))
+		throw new Exception("Course $cid is being finalized right now");
+	try
+	{
+		$key = db_query('select td.td_key from dh_course c join dh_type_detail td on td.td_id = c.c_course_type where c.c_id = :c', array(':c' => $cid))->fetchField();
+		if ($key === '1-DayOSC')
+		{
+			dh_course_log_note($cid, 'finalize_summary', "DhammaReg import $batch (no emails): a 1-Day course, no student records", $uid);
+			return $s;
+		}
+		$s = dh_course_sync($cid, array('mail' => FALSE, 'mark_mailed' => TRUE, 'fill_only' => TRUE, 'files' => 'none',
+			'batch' => $batch, 'uid' => $uid, 'mail_fn' => $mail_fn));
+		$s['students_new'] = (int) db_query("update dh_student set from_migration_script = 'DhammaReg' where s_id in
+			(select sl_student from dh_student_log where sl_batch = :b and sl_course = :c and sl_action = 'created')",
+			array(':b' => $batch, ':c' => $cid), array('return' => Database::RETURN_AFFECTED));
+		if (!$s['errors'] && !$s['mail_failed'] && !$s['emails'])
+			dh_course_log_note($cid, 'finalize_summary', "DhammaReg import $batch (no emails): " . dh_course_sync_summary_text($s), $uid);
+		return $s;
+	}
+	finally
+	{
+		lock_release(dh_finalize_lock_name($cid));
+	}
+}

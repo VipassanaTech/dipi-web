@@ -199,6 +199,8 @@ function dh_student_apply($sid, $a, $strong, $ctx)
 	/* Newer data wins: when the student already has a later course, this (older) course only fills EMPTY fields.
 	   No stored value is changed (contact, work, medical, photo, IDs, name), whatever the match was. */
 	$newer = isset($ctx['newer']) ? $ctx['newer'] : dh_student_has_newer_course($sid, $ctx['course']);
+	if (!empty($ctx['fill_only']))
+		$newer = TRUE;                                             // fill_only: no stored value is changed, empty boxes are filled
 	$id_kind = array('s_aadhar' => 'aadhar', 's_pancard' => 'pancard', 's_voter_id' => 'voter_id', 's_passport' => 'passport');
 	$set = array();
 	foreach ($new as $f => $v)
@@ -236,7 +238,7 @@ function dh_student_apply($sid, $a, $strong, $ctx)
 		elseif ($ctx['batch'])
 			dh_student_log(array('sl_student' => $sid, 'sl_action' => 'updated', 'sl_field' => $f, 'sl_old' => $was, 'sl_new' => $v) + $log);
 	}
-	if (empty($a['a_old']))
+	if (empty($a['a_old']) && empty($ctx['fill_only']))
 	{
 		$set['s_first'] = 1;
 		if ($ctx['batch'] && (string) $old['s_first'] !== '1')
@@ -397,12 +399,13 @@ function dh_course_record_claim($course_id, $a, $claimed)
 /* Bring the student records of one course in line with its attended students and servers.
    $opts: mail (send the Attended email to those who never got it), mail_fn, files, batch, uid,
    mark_mailed (no email: date the attended students as emailed, with the course's finalize time or end date; the back-fill),
-   log_fn (where the log rows go; a dry run keeps them until after its rollback). */
+   log_fn (where the log rows go; a dry run keeps them until after its rollback),
+   fill_only (the DhammaReg import: a student who already exists only gets empty boxes filled and keeps s_first). */
 function dh_course_sync($course_id, $opts = array())
 {
 	global $user;
 	$opts += array('mail' => TRUE, 'mail_fn' => 'dh_send_letter', 'files' => 'copy', 'batch' => NULL, 'uid' => (int) $user->uid,
-		'mark_mailed' => FALSE, 'log_fn' => 'watchdog');
+		'mark_mailed' => FALSE, 'log_fn' => 'watchdog', 'fill_only' => FALSE);
 	if (!in_array($opts['files'], array('none', 'copy', 's3copy', 'count'), TRUE))
 		throw new Exception("Unknown files mode: {$opts['files']}");      // before any write, not once per applicant
 	$wd = $opts['log_fn'];
@@ -456,6 +459,8 @@ function dh_course_sync($course_id, $opts = array())
 			$pre_sid = (int) $sid;                                 // 0 = this run makes the student
 			$newer = $pre_sid ? dh_student_has_newer_course($pre_sid, $course_id) : FALSE;
 			$ctx['newer'] = $newer;
+			if ($opts['fill_only'] && $pre_sid)
+				$ctx['fill_only'] = TRUE;                          // an existing student only gets empty boxes filled
 			$sid = dh_student_apply($sid, $r, $strong, $ctx);
 			if (!empty($r['a_referral']) && empty($opts['batch']))
 				dh_referral_link_from_finalize((int) $r['a_referral'], $sid, $r);
