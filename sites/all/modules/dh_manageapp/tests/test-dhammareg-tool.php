@@ -31,6 +31,15 @@ foreach (array('--bogus' => 'unknown option', '--apply' => 'no files', '--studen
 }
 t_eq($counts(), $before, 'the bad options wrote nothing');
 
+// A well-formed batch id that was never imported: refused with one line, before any write.
+foreach (array("$files --apply --resume=dreg-20991231-000000" => 'resume', '--undo=dreg-20991231-000000 --apply' => 'undo') as $args => $what) {
+  list($code, $out) = t_tool($args);
+  t_eq($code, 1, "exit code 1: $what of an unknown batch");
+  t_eq($out, 'No import log rows for batch dreg-20991231-000000: nothing was done', "the one-line message: $what of an unknown batch");
+}
+t_eq($counts(), $before, 'the unknown batches wrote nothing');
+t_ok(lock_acquire('dh_student_backfill', 5), 'the lock was released'); lock_release('dh_student_backfill');
+
 $cen = t_make_centre();                                  // committed: the tool runs in another process; removed at the end
 $batch = '';
 try {

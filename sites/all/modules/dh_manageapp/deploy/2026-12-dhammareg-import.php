@@ -41,6 +41,13 @@ if (empty($o['undo']) && !db_query('select 1 from dh_center where c_id = :c', ar
 // The back-fill's lock: never run beside a back-fill or another import. One hour, extended before every course.
 if (!lock_acquire('dh_student_backfill', 3600)) { echo "A back-fill or another import is running. Nothing was done.\n"; exit(1); }
 $uid = dh_system_uid();
+foreach (array('resume', 'undo') as $k)                    // a batch id with no import log rows is a typo or the wrong database: nothing is done
+  if (!empty($o[$k]) && !db_query('select 1 from dh_import_log where il_source = :s and il_batch = :b limit 1', array(':s' => DH_DREG_SOURCE, ':b' => $o[$k]))->fetchField())
+  {
+    echo "No import log rows for batch {$o[$k]}: nothing was done\n";
+    lock_release('dh_student_backfill');
+    exit(1);
+  }
 
 if (!empty($o['undo']))
 {
