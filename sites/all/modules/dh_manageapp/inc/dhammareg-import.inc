@@ -483,3 +483,236 @@ function dh_dreg_sync_course($cid, $batch, $uid, $mail_fn)
 		lock_release(dh_finalize_lock_name($cid));
 	}
 }
+
+/* ---------- Writing: courses and applications ---------- */
+
+/* The row id an earlier DhammaReg run logged for (table, key), or 0. */
+function dh_dreg_logged($table, $key)
+{
+	return (int) db_query('select il_row from dh_import_log where il_source = :s and il_table = :t and il_key = :k',
+		array(':s' => DH_DREG_SOURCE, ':t' => $table, ':k' => $key))->fetchField();
+}
+
+function dh_dreg_log($batch, $table, $row, $key)
+{
+	db_insert('dh_import_log')->fields(array('il_source' => DH_DREG_SOURCE, 'il_batch' => $batch, 'il_table' => $table,
+		'il_row' => (int) $row, 'il_key' => $key, 'il_created' => date('Y-m-d H:i:s')))->execute();
+}
+
+/* A DIPI course at the centre, not deleted and not from DhammaReg, of the same type and starting or ending on the
+   same day: its id, else 0. Such an old course is refused (staff decide), never merged. */
+function dh_dreg_clash($centre, $td_id, $start, $end)
+{
+	return (int) db_query("select c_id from dh_course where c_center = :ce and c_course_type = :t and ifnull(c_deleted, 0) = 0
+		and (c_start = :s or c_end = :e) and ifnull(from_migration, 'No') <> 'DhammaReg' order by c_id limit 1",
+		array(':ce' => (int) $centre, ':t' => (int) $td_id, ':s' => $start, ':e' => $end))->fetchField();
+}
+
+/* A new finalized course for one old course. c_processed 1 keeps it away from the dhamma.org push (domain-dipi
+   event.php picks c_processed -9..0) and the Dana donor job; c_finalize_mail 0 and c_finalize_requested 0: no finalize. */
+function dh_dreg_insert_course($centre, $type, $e, $batch, $uid)
+{
+	$id = (int) db_insert('dh_course')->fields(array('c_center' => (int) $centre, 'c_course_type' => $type['td_id'],
+		'c_start' => $e['start'], 'c_end' => $e['end'], 'c_description' => $type['description'], 'c_comments' => 'DhammaReg import ' . $batch,
+		'c_status_om' => 'Closed', 'c_status_of' => 'Closed', 'c_status_nm' => 'Closed', 'c_status_nf' => 'Closed',
+		'c_status_svr_m' => 'Closed', 'c_status_svr_f' => 'Closed', 'c_status' => 'Closed',
+		'c_finalized' => 1, 'c_finalized_tstamp' => $e['end'] . ' 00:00:00', 'c_processed' => 1, 'c_finalize_requested' => 0, 'c_finalize_mail' => 0,
+		'c_deleted' => 0, 'c_cancelled' => 0, 'c_list_only' => 0, 'c_created_by' => (int) $uid, 'from_migration' => DH_DREG_SOURCE))->execute();
+	dh_dreg_log($batch, 'dh_course', $id, dh_dreg_course_key($e));
+	return $id;
+}
+
+/* One imported application with its rows ($x from dh_dreg_applicant(), plus 'ac' and 'review' on the person's latest row).
+   Every row is logged under the application key; the review under the old StudentId (one review per person, ever). */
+function dh_dreg_insert_application($x, $key, $batch, $uid)
+{
+	$tables = array('a' => 'dh_applicant', 'aa' => 'dh_applicant_attended', 'ae' => 'dh_applicant_extra', 'ac' => 'dh_applicant_course');
+	foreach ($tables as $k => $t)
+		if (isset($x[$k]))
+			dh_finalize_fit($t, $x[$k], $key);
+	// dh_applicant_extra.ae_updated has a zero-date default that strict mode refuses; DIPI's own saves always set it.
+	if (isset($x['ae']))
+		$x['ae'] += array('ae_updated' => date('Y-m-d H:i:s'));
+	$a_id = (int) db_insert('dh_applicant')->fields($x['a'])->execute();
+	dh_dreg_log($batch, 'dh_applicant', $a_id, $key);
+	foreach (array('aa' => 'aa_applicant', 'ae' => 'ae_applicant', 'ac' => 'ac_applicant') as $k => $col)
+		if (isset($x[$k]))
+		{
+			$id = (int) db_insert($tables[$k])->fields($x[$k] + array($col => $a_id))->execute();
+			dh_dreg_log($batch, $tables[$k], $id, $key);
+		}
+	if (!empty($x['review']))
+	{
+		$id = (int) db_insert('dh_applicant_reviews')->fields(array('ar_applicant' => $a_id, 'ar_review' => $x['review'], 'ar_user' => (int) $uid,
+			'ar_created' => date('Y-m-d H:i:s'), 'ar_center' => (int) $x['a']['a_center']))->execute();
+		dh_dreg_log($batch, 'dh_applicant_reviews', $id, $x['a']['a_source_id']);
+	}
+	return $a_id;
+}
+
+/* The stop line for the screen (class and SQLSTATE only: a database message can echo a name or an ID number);
+   the full message goes to the log, type DhammaRegImport. */
+function dh_dreg_stop($opts, $ck, $what, $t)
+{
+	$code = ($t instanceof PDOException) ? ' (SQLSTATE ' . (isset($t->errorInfo[0]) ? $t->errorInfo[0] : $t->getCode()) . ')' : '';
+	try
+	{
+		call_user_func($opts['log_fn'], 'DhammaRegImport', 'Batch @b, @k, @w: @m', array('@b' => $opts['batch'], '@k' => $ck, '@w' => $what, '@m' => $t->getMessage()), WATCHDOG_ERROR);
+	}
+	catch (Throwable $w)
+	{
+	}
+	return "$ck: $what stopped with " . get_class($t) . "$code; the full message is in the Recent log messages (type DhammaRegImport); "
+		. "fix the cause, then run again with --apply --resume={$opts['batch']}";
+}
+
+/* The import. $sel = dh_dreg_select(), $people = dh_dreg_read_students()['people'].
+   opts: centre, apply (FALSE = dry run: writes nothing), batch ('dreg-YYYYMMDD-HHMMSS', needed to apply), uid,
+   out (callable, one line per course), tick (callable run before each course; FALSE stops), limit (first N courses),
+   mail_fn (the sync's letter function; it must never be called), log_fn.
+   Apply: each course and its new applications go in one transaction, then the course's student records.
+   Stops at the first failure (summary 'stopped'). Refused courses are listed and skipped. */
+function dh_dreg_import($sel, $people, $opts = array())
+{
+	$opts += array('centre' => DH_DREG_CENTRE, 'apply' => FALSE, 'batch' => '', 'uid' => dh_system_uid(), 'out' => NULL, 'tick' => NULL,
+		'limit' => 0, 'mail_fn' => 'dh_dreg_no_mail', 'log_fn' => 'watchdog');
+	if ($opts['apply'] && !preg_match('/^dreg-\d{8}-\d{6}$/', $opts['batch']))
+		throw new Exception('An apply needs a batch id like dreg-20261218-230000');
+	$say = $opts['out'] ? $opts['out'] : function ($line) { };
+	$sum = array_fill_keys(array('courses', 'courses_new', 'courses_reused', 'courses_refused', 'applications_new', 'applications_done',
+		'attended', 'left', 'reviews', 'old_rows', 'aadhar', 'passport', 'city_name', 'city_pin', 'city_text', 'people_linked', 'people_new',
+		'courses_synced', 'students', 'students_new'), 0);
+	$sum += array('refused' => array(), 'unknown_types' => array(), 'stopped' => '');
+	$latest = dh_dreg_latest($sel['rows']);
+	$courses = array();
+	foreach ($sel['rows'] as $e)
+		$courses[dh_dreg_course_key($e)][] = $e;
+	$sum['courses'] = count($courses);
+	$n = 0;
+	foreach ($courses as $ck => $rows)
+	{
+		if ($opts['limit'] && $n >= $opts['limit'])
+			break;
+		$n++;
+		if ($opts['tick'] && call_user_func($opts['tick']) === FALSE)
+		{
+			$sum['stopped'] = 'the lock was lost (another run took over); nothing more was done';
+			break;
+		}
+		$e0 = $rows[0];
+		$type = dh_dreg_course_type($e0['CourseTypeId']);
+		$cid = dh_dreg_logged('dh_course', $ck);
+		$why = '';
+		if (!$type)
+		{
+			$why = 'course type ' . $e0['CourseTypeId'] . ' is not in the type map';
+			$sum['unknown_types'][$e0['CourseTypeId']] = TRUE;
+		}
+		elseif ($cid && !db_query('select 1 from dh_course where c_id = :c and ifnull(c_deleted, 0) = 0', array(':c' => $cid))->fetchField())
+			$why = "imported before as course $cid, which is now deleted or gone";
+		elseif (!$cid && ($clash = dh_dreg_clash($opts['centre'], $type['td_id'], $e0['start'], $e0['end'])))
+			$why = "DIPI already has course $clash of this type starting or ending on the same day";
+		if ($why !== '')
+		{
+			$sum['courses_refused']++;
+			$sum['refused'][] = "$ck: $why (" . count($rows) . ' rows)';
+			$say("  REFUSED $ck: $why");
+			continue;
+		}
+		$sum[$cid ? 'courses_reused' : 'courses_new']++;
+		$new = array();
+		$c = array_fill_keys(array('attended', 'left', 'reviews', 'old_rows', 'aadhar', 'passport', 'city_name', 'city_pin', 'city_text'), 0);
+		foreach ($rows as $e)
+		{
+			$key = dh_dreg_app_key($e);
+			if ($cid && dh_dreg_logged('dh_applicant', $key))
+			{
+				$sum['applications_done']++;
+				continue;
+			}
+			$p = $people[$e['StudentId']];
+			$x = dh_dreg_applicant($e, $p, (int) $cid, $opts['centre'], $opts['uid']);
+			if ($latest[$e['StudentId']] === $key)
+			{
+				$x['ac'] = dh_dreg_old_student($p, $opts['uid']);
+				$c['old_rows']++;
+				if ($p['Comments'] !== '' && !dh_dreg_logged('dh_applicant_reviews', $p['StudentId']))
+				{
+					$x['review'] = dh_dreg_review_html($p['Comments']);
+					$c['reviews']++;
+				}
+			}
+			$c[$x['a']['a_attended'] ? 'attended' : 'left']++;
+			$c['city_' . $x['city']]++;
+			if ($x['a']['a_aadhar'] !== '')
+				$c['aadhar']++;
+			if ($x['a']['a_passport'] !== '')
+				$c['passport']++;
+			$new[$key] = $x;
+		}
+		$line = sprintf('  %d/%d %s: %d new applications (%d attended, %d left)', $n, $sum['courses'], $ck, count($new), $c['attended'], $c['left']);
+		if (!$opts['apply'])
+		{
+			// Dry run: would each person (at their latest attended row, outside 1-Day courses) be linked to an existing student?
+			if ($type['td_key'] !== '1-DayOSC')
+				foreach ($new as $key => $x)
+					if ($x['a']['a_attended'] && $latest[$x['a']['a_source_id']] === $key)
+					{
+						$m = dh_student_find($x['a']);
+						$sum[$m['sid'] ? 'people_linked' : 'people_new']++;
+					}
+		}
+		else
+		{
+			$txn = db_transaction();
+			try
+			{
+				if (!$cid)
+					$cid = dh_dreg_insert_course($opts['centre'], $type, $e0, $opts['batch'], $opts['uid']);
+				foreach ($new as $key => $x)
+				{
+					$x['a']['a_course'] = $cid;
+					dh_dreg_insert_application($x, $key, $opts['batch'], $opts['uid']);
+				}
+			}
+			catch (Throwable $t)
+			{
+				$txn->rollback();
+				unset($txn);
+				$sum['stopped'] = dh_dreg_stop($opts, $ck, 'saving the course and its applications', $t);
+				break;
+			}
+			unset($txn);                                           // commit
+			$line .= " -> course $cid";
+		}
+		foreach ($c as $k => $v)
+			$sum[$k] += $v;
+		$sum['applications_new'] += count($new);
+		if ($opts['apply'] && ($new || !dh_dreg_course_synced($cid)))
+		{
+			try
+			{
+				$s = dh_dreg_sync_course($cid, $opts['batch'], $opts['uid'], $opts['mail_fn']);
+			}
+			catch (Throwable $t)
+			{
+				$say($line);
+				$sum['stopped'] = dh_dreg_stop($opts, $ck, "the student records of course $cid", $t);
+				break;
+			}
+			$sum['courses_synced']++;
+			$sum['students'] += $s['students'];
+			$sum['students_new'] += $s['students_new'];
+			$line .= sprintf(', student records: %d students, %d new', $s['students'], $s['students_new']);
+			if ($s['errors'] || $s['mail_failed'] || $s['emails'])
+			{
+				$say($line);
+				$sum['stopped'] = "$ck: the student records of course $cid had {$s['errors']} errors and {$s['mail_failed']} letter tries "
+					. "(see the 'Finalization Error' log); fix the cause, then run again with --apply --resume={$opts['batch']}";
+				break;
+			}
+		}
+		$say($line);
+	}
+	return $sum;
+}
