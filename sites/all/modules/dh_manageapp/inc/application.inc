@@ -302,9 +302,7 @@ function dh_ma_applicant_form($form, &$form_state, $edit_data = array())
 		'#default_value' => isset($edit_data['a_state'])?$edit_data['a_state']:'', '#required' => 1, '#maxlength' => 5 );
 	$form[$group]['a_city'] = array('#title' => 'City', '#type' => 'textfield', '#size' => '20', '#weight' => 28, 
 		'#default_value' => $add?'':$city_name, '#description' => isset($edit_data['a_city_str'])?$edit_data['a_city_str']:'', '#maxlength' => 100);
-	$q = "select td_val1, td_val3 from dh_type_detail where td_key='APPLICATION-MODE' order by td_val1";
-	$modes = db_query($q)->fetchAllKeyed();
-	$modes[''] = 'Choose';
+	$modes = dh_application_mode_options(isset($edit_data['a_source'])?$edit_data['a_source']:'');
 	$form[$group]['a_source'] = array('#title' => 'Application Mode', '#type' => 'select', '#options' => $modes, '#weight' => 29,
 		'#default_value' => isset($edit_data['a_source'])?$edit_data['a_source']:'', '#required' => 1  );
 
@@ -1814,3 +1812,13 @@ function set_referral( $app_id )
 
 
 
+
+/* The Application Mode choices of the application form. 'DhammaReg' (the old-system import) is offered only to an
+   application that already has it: staff cannot pick it for a new application, and an imported one keeps its value. */
+function dh_application_mode_options($current = '')
+{
+	$modes = db_query("select td_val1, td_val3 from dh_type_detail where td_key = 'APPLICATION-MODE' and (td_val1 <> 'DhammaReg' or :cur = 'DhammaReg') order by td_val1",
+		array(':cur' => (string) $current))->fetchAllKeyed();
+	$modes[''] = 'Choose';
+	return $modes;
+}
