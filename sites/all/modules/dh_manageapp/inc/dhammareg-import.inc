@@ -218,3 +218,222 @@ function dh_dreg_latest($rows)
 		$out[$id] = $b[1];
 	return $out;
 }
+
+/* ---------- Mapping DhammaReg values to DIPI values ---------- */
+
+/* DhammaReg course type code => DIPI course type (td_key). A code not listed here is refused. */
+function dh_dreg_type_map()
+{
+	return array('10day' => '10-Day', '3DayOld' => '3-DayOSC', 'Sati' => 'Satipatthana', 'Work' => 'ServicePeriod',
+		'7dayTeen' => '7-DayTeen', 'Teen' => '7-DayTeen', '20day' => '20-DayOSC', '30day' => '30-DayOSC', '45day' => '45-DayOSC',
+		'SPC10' => '10-DaySpecial', 'ChildCours' => 'Child-Teen', 'ChildTeen' => 'Child-Teen', '2DayOld' => '2-DayOSC',
+		'DaySit' => '1-DayOSC', 'OSProgram' => 'Other');
+}
+
+/* array('td_id', 'td_key', 'description') for a DhammaReg code, or NULL when the code is not in the map.
+   description = the DhammaReg code for type Other (DIPI then titles the course with it), else NULL. */
+function dh_dreg_course_type($code)
+{
+	static $ids = NULL;
+	if ($ids === NULL)                                         // two rows share a key (Satipatthana: 41 'STP Course' 8 days, 76 'STP-9'):
+		$ids = db_query("select td_key, td_id from dh_type_detail where td_type = 'COURSE-TYPE' order by td_id desc")->fetchAllKeyed(); // the lowest id wins
+	$map = dh_dreg_type_map();
+	if (!isset($map[$code]) || !isset($ids[$map[$code]]))
+		return NULL;
+	return array('td_id' => (int) $ids[$map[$code]], 'td_key' => $map[$code], 'description' => $map[$code] === 'Other' ? $code : NULL);
+}
+
+/* array('code', 'isd', 'nationality') of a 2-letter country code; code '' and isd 0 when DIPI does not know it. */
+function dh_dreg_country($code)
+{
+	static $c = array();
+	$code = strtoupper(trim((string) $code));
+	if (!isset($c[$code]))
+	{
+		$r = $code === '' ? FALSE : db_query('select c_code, c_isd_code, c_nationality from dh_country where c_code = :c', array(':c' => $code))->fetchAssoc();
+		$c[$code] = $r ? array('code' => $r['c_code'], 'isd' => (int) preg_replace('/\D/', '', (string) $r['c_isd_code']), 'nationality' => (string) $r['c_nationality'])
+			: array('code' => '', 'isd' => 0, 'nationality' => '');
+	}
+	return $c[$code];
+}
+
+/* The state code when DIPI has it for that country, else ''. */
+function dh_dreg_state($country, $code)
+{
+	static $s = array();
+	$code = strtoupper(trim((string) $code));
+	$k = $country . '|' . $code;
+	if (!isset($s[$k]))
+		$s[$k] = ($country !== '' && $code !== '' && db_query('select 1 from dh_state where s_country = :c and s_code = :s limit 1',
+			array(':c' => $country, ':s' => $code))->fetchField()) ? $code : '';
+	return $s[$k];
+}
+
+/* array('id' => DIPI city id or NULL, 'how' => 'name' | 'pin' | 'text'). By name in that country and state
+   (exactly one city), else in India by a 6-digit PIN that belongs to exactly one city. Never adds a city. */
+function dh_dreg_city($country, $state, $name, $pin)
+{
+	static $c = array();
+	$name = trim((string) $name);
+	$pin = preg_replace('/\s+/', '', (string) $pin);
+	$k = $country . '|' . $state . '|' . mb_strtolower($name) . '|' . $pin;
+	if (isset($c[$k]))
+		return $c[$k];
+	$r = array('id' => NULL, 'how' => 'text');
+	if ($country !== '' && $state !== '' && $name !== '')
+	{
+		$ids = db_query('select c_id from dh_city where c_country = :co and c_state = :s and c_name = :n limit 2',
+			array(':co' => $country, ':s' => $state, ':n' => $name))->fetchCol();
+		if (count($ids) == 1)
+			$r = array('id' => (int) $ids[0], 'how' => 'name');
+	}
+	if ($r['id'] === NULL && $country === 'IN' && preg_match('/^[1-9][0-9]{5}$/', $pin))
+	{
+		$ids = db_query('select distinct pc_city from dh_pin_code where pc_pin = :p and pc_city > 0 limit 2', array(':p' => $pin))->fetchCol();
+		if (count($ids) == 1)
+			$r = array('id' => (int) $ids[0], 'how' => 'pin');
+	}
+	return $c[$k] = $r;
+}
+
+/* The mobile as DIPI keeps it: array(ISD code or NULL, digits). Only the first number of the value is kept.
+   12 digits starting 91 = India: (91, last 10). 11 digits starting 0: the 0 is dropped. A number written
+   with + or longer than 10 digits that starts with the person's ISD code loses that code. At most 18 digits. */
+function dh_dreg_mobile($v, $isd)
+{
+	$parts = preg_split('/[,;\/|]/', trim((string) $v));
+	$first = trim($parts[0]);
+	$plus = substr($first, 0, 1) === '+';
+	$d = preg_replace('/\D/', '', $first);
+	if (strlen($d) > 13)                                           // two numbers with only spaces between them: keep the first
+	{
+		$d = '';
+		foreach (preg_split('/\s+/', $first) as $t)
+		{
+			$d .= preg_replace('/\D/', '', $t);
+			if (strlen($d) >= 10)
+				break;
+		}
+	}
+	if ($d === '')
+		return array(NULL, '');
+	if (strlen($d) == 12 && substr($d, 0, 2) === '91')
+		return array(91, substr($d, 2));
+	if (strlen($d) == 11 && $d[0] === '0')
+		$d = substr($d, 1);
+	$code = (string) $isd;
+	if ($isd && ($plus || strlen($d) > 10) && strpos($d, $code) === 0 && strlen($d) - strlen($code) >= 6)
+		$d = substr($d, strlen($code));
+	return array($isd ? (int) $isd : NULL, substr($d, 0, 18));
+}
+
+/* array('a_aadhar', 'a_passport') from OtherIDNumber. In India: an Aadhaar that passes DIPI's own check.
+   Outside India: 6 to 9 letters and digits, with at least one of each, not a junk value. Anything else: left out. */
+function dh_dreg_ids($v, $country)
+{
+	$s = dh_id_clean($v);
+	$none = array('a_aadhar' => '', 'a_passport' => '');
+	if ($s === '')
+		return $none;
+	if ($country === 'IN')
+		return dh_aadhaar_valid($s) ? array('a_aadhar' => $s, 'a_passport' => '') : $none;
+	if (preg_match('/^(?=.*[0-9])(?=.*[A-Z])[A-Z0-9]{6,9}$/', $s) && !dh_id_is_junk('passport', $s))
+		return array('a_aadhar' => '', 'a_passport' => $s);
+	return $none;
+}
+
+/* DIPI's language name of a DhammaReg language code ('HI', 'hi_' => 'Hindi'); '' when unknown. */
+function dh_dreg_language($code)
+{
+	static $l = NULL;
+	if ($l === NULL)
+		$l = db_query('select l_code, l_name from dh_languages')->fetchAllKeyed();
+	$c = strtolower(preg_replace('/[^A-Za-z]/', '', (string) $code));
+	return ($c !== '' && isset($l[$c])) ? $l[$c] : '';
+}
+
+/* array(year, month, day) of a DhammaReg course code such as '2019/05/19-THA-10day-AM2' or '2004/11-Dhamma-Thali';
+   NULL for each part that is missing or not real. */
+function dh_dreg_code_ymd($code)
+{
+	$y = $m = $d = NULL;
+	if (preg_match('#^(\d{4})(?:/(\d{1,2}))?(?:/(\d{1,2}))?#', trim((string) $code), $x))
+	{
+		$y = (int) $x[1];
+		if (!empty($x[2]) && (int) $x[2] >= 1 && (int) $x[2] <= 12)
+		{
+			$m = (int) $x[2];
+			if (!empty($x[3]) && checkdate($m, (int) $x[3], $y))
+				$d = (int) $x[3];
+		}
+	}
+	return array($y, $m, $d);
+}
+
+/* Status names DIPI uses for Attended and Left (COURSE-SYSTEM-STATUS). */
+function dh_dreg_status($key)
+{
+	static $s = NULL;
+	if ($s === NULL)
+		$s = db_query("select td_key, td_val1 from dh_type_detail where td_type = 'COURSE-SYSTEM-STATUS' and td_key in ('STATUS-ATTENDED', 'STATUS-LEFT')")->fetchAllKeyed();
+	return $s[$key];
+}
+
+/* The rows of one imported enrollment row $e of person $p: array('a' => dh_applicant, 'aa' => dh_applicant_attended,
+   'ae' => dh_applicant_extra, 'city' => 'name' | 'pin' | 'text'). Values are cut to fit later by dh_dreg_insert_application(). */
+function dh_dreg_applicant($e, $p, $course_id, $centre, $uid)
+{
+	$left = $e['EnrollStatus'] === 'Left early';
+	$sevak = (string) $e['Sitting'] === '0';
+	$co = dh_dreg_country($p['CountryCode']);
+	$state = dh_dreg_state($co['code'], $p['State']);
+	$city = dh_dreg_city($co['code'], $state, $p['City'], $p['Postal code']);
+	list($mob_country, $mobile) = dh_dreg_mobile($p['CellPhone'], $co['isd']);
+	$ids = dh_dreg_ids($p['OtherIDNumber'], $co['code']);
+	$dob = dh_dreg_date($p['Birthdate']);
+	$gender = in_array($p['Gender'], array('M', 'F'), TRUE) ? $p['Gender'] : (in_array($e['Gender'], array('M', 'F'), TRUE) ? $e['Gender'] : '');
+	$a = array('a_center' => (int) $centre, 'a_course' => (int) $course_id, 'a_type' => $sevak ? 'Sevak' : 'Student',
+		'a_f_name' => $p['FirstName'], 'a_l_name' => in_array($p['LastName'], array('.', '-'), TRUE) ? '' : $p['LastName'],
+		'a_gender' => $gender, 'a_dob' => dh_dob_known($dob) ? $dob : NULL, 'a_email' => $p['EmailAddress'],
+		'a_mob_country' => $mob_country, 'a_phone_mobile' => $mobile,
+		'a_phone_home' => mb_substr($p['HomePhone'], 0, 20), 'a_phone_office' => mb_substr($p['WorkPhone'], 0, 20),
+		'a_address' => implode(', ', array_filter(array($p['Address1'], $p['Address2']), 'strlen')),
+		'a_city' => $city['id'], 'a_city_str' => $p['City'], 'a_state' => $state, 'a_country' => $co['code'], 'a_zip' => $p['Postal code'],
+		'a_occupation' => $p['Occupation'], 'a_lang_1' => dh_dreg_language($p['NativeLanguage']),
+		'a_aadhar' => $ids['a_aadhar'], 'a_passport' => $ids['a_passport'], 'a_pancard' => '', 'a_voter_id' => '',
+		'a_monk' => $p['MonkNunFlag'] === '1' ? 1 : 0, 'a_willing_to_serve' => $e['WillingToServe'] === '1' ? 1 : 0,
+		'a_emergency_name' => $p['ParentName'], 'a_emergency_relation' => $p['ParentName'] !== '' ? 'Parent' : '',
+		'a_old' => ($sevak || $e['OldStudent'] === '1') ? 1 : 0,
+		'a_status' => dh_dreg_status($left ? 'STATUS-LEFT' : 'STATUS-ATTENDED'), 'a_attended' => $left ? 0 : 1,
+		'a_attended_mail' => $e['end'] . ' 00:00:00', 'a_created' => $e['start'] . ' 00:00:00', 'a_created_by' => (int) $uid, 'a_updated_by' => (int) $uid,
+		'a_source' => DH_DREG_SOURCE, 'a_source_id' => $p['StudentId'], 'a_internal_note' => $e['PartTime'] === '1' ? 'Part-time (DhammaReg)' : '');
+	$aa = array('aa_group' => 1, 'aa_left' => $left ? 1 : 0, 'aa_left_on' => NULL,
+		'aa_left_comment' => $left ? 'Left early (DhammaReg)' . ($e['LeftEarlyReason'] !== '' ? ': ' . $e['LeftEarlyReason'] : '') : NULL,
+		'aa_created_by' => (int) $uid, 'aa_updated_by' => (int) $uid);
+	$nat = dh_dreg_country($p['NativeCountryCode']);
+	$ae = array('ae_nationality' => $nat['nationality'], 'ae_created_by' => (int) $uid, 'ae_updated_by' => (int) $uid);
+	return array('a' => $a, 'aa' => $aa, 'ae' => $ae, 'city' => $city['how']);
+}
+
+/* The old-student section (dh_applicant_course) of a person's latest imported application: the person's DhammaReg totals. */
+function dh_dreg_old_student($p, $uid)
+{
+	$n = function ($v) { return max(0, min(9999, (int) $v)); };
+	list($fy, $fm, $fd) = dh_dreg_code_ymd($p['FirstCourse']);
+	list($ly, $lm, $ld) = dh_dreg_code_ymd($p['LastCourse']);
+	$stp = $p['SatipatthanaFlag'] === '1';
+	$long = $p['LongCourseFlag'] === '1';
+	return array('ac_10d' => $n($p['NumberSat']), 'ac_service' => $n($p['NumberServed']), 'ac_teen' => $n($p['NumberSatChildTeen']),
+		'ac_stp' => $stp ? 1 : 0, 'ac_20d' => $long ? 1 : 0,
+		'ac_first_year' => $fy, 'ac_first_month' => $fm, 'ac_first_day' => $fd, 'ac_first_location_str' => $p['FirstCourse'],
+		'ac_last_year' => $ly, 'ac_last_month' => $lm, 'ac_last_day' => $ld, 'ac_last_location_str' => $p['LastCourse'],
+		'ac_comment' => sprintf('DhammaReg totals: sat %d, served %d, children/teen sat %d, served %d; Satipatthana %s; long course %s',
+			$n($p['NumberSat']), $n($p['NumberServed']), $n($p['NumberSatChildTeen']), $n($p['NumberServedChildTeen']), $stp ? 'yes' : 'no', $long ? 'yes' : 'no'),
+		'ac_created_by' => (int) $uid, 'ac_updated_by' => (int) $uid);
+}
+
+/* A staff comment as a review comment: plain text made safe, line breaks kept. */
+function dh_dreg_review_html($c)
+{
+	return '<p><strong>From DhammaReg (old system):</strong><br>' . nl2br(check_plain(trim($c)), FALSE) . '</p>';
+}
