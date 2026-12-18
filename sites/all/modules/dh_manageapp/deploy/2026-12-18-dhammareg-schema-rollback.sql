@@ -1,0 +1,14 @@
+-- Undo of 2026-12-18-dhammareg-schema.sql. Run ONLY after every DhammaReg batch is undone. First check these all give 0:
+--   select count(*) from dh_course where from_migration = 'DhammaReg';
+--   select count(*) from dh_student where from_migration_script = 'DhammaReg';
+--   select count(*) from dh_applicant where a_source = 'DhammaReg';
+-- Removing an enum value copies the table (dh_student is big): run at a quiet hour.
+-- Drupal forces a strict session sql_mode; dh_student.s_updated has a zero-date default, so any MODIFY on dh_student fails 1067.
+-- The session mode is relaxed here and restored at the end (the last statement).
+SET @dreg_mode = @@SESSION.sql_mode;
+SET SESSION sql_mode = 'NO_ENGINE_SUBSTITUTION';
+DELETE FROM dh_type_detail WHERE td_key = 'APPLICATION-MODE' AND td_val1 = 'DhammaReg';
+DROP TABLE IF EXISTS dh_import_log;
+ALTER TABLE dh_student MODIFY from_migration_script enum('Yes','No') NULL DEFAULT 'No';
+ALTER TABLE dh_course MODIFY from_migration enum('Yes','No') NULL DEFAULT 'No';
+SET SESSION sql_mode = @dreg_mode;
