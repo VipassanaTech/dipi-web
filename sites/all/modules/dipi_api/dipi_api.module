@@ -861,7 +861,20 @@ function _api_courses_get( $centre, $lastupdated )
 
 function log_app( $data )
 {
-   file_put_contents("/var/log/vri-app.log", date("Y-m-d H:i:s")." ".$data."\n", FILE_APPEND);
+   file_put_contents(variable_get('vri_app_log_file', '/var/log/vri-app.log'), date("Y-m-d H:i:s")." ".$data."\n", FILE_APPEND);
+}
+
+/**
+ * What log_app() writes for an application: the request as before, but without the photo
+ * (19 Dec 2026). The photo was most of the log, and saved applications keep it in S3.
+ */
+function _api_app_log_data($data)
+{
+    if (is_array($data) && isset($data['data']) && is_string($data['data']))
+        $data['data'] = preg_replace_callback('/(^|&)photo_data=([^&]+)/', function ($m) {
+            return $m[1] . 'photo_data=[photo, ' . strlen($m[2]) . ' characters, not logged]';
+        }, $data['data']);
+    return print_r($data, true);
 }
 
 /**
@@ -948,7 +961,7 @@ function _api_app_city_id($country, $state, $city, $zip)
 
 function _api_post_application( $centre, $course, $data )
 {
-    log_app( "Centre: $centre, Course: $course, D: ".print_r($data, true) );
+    log_app( "Centre: $centre, Course: $course, D: "._api_app_log_data($data) );
     // Services does NOT enforce the declared 'int' arg types; both ids are used
     // in SQL text further down, so they must be digits only.
     if (!$centre || !ctype_digit((string) $centre))
