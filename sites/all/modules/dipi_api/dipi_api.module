@@ -864,6 +864,67 @@ function log_app( $data )
    file_put_contents("/var/log/vri-app.log", date("Y-m-d H:i:s")." ".$data."\n", FILE_APPEND);
 }
 
+/**
+ * The VRI app sends a course type's NAME ("10 Day Special Course") for the two long-course
+ * questions. DIPI stores the CODE ("10-DaySpecial") everywhere else, and the columns hold 20
+ * letters, so the longer names made the save fail (19 Dec 2026). A known name becomes its
+ * code; anything else is returned exactly as sent.
+ */
+function _api_lc_course_type_code($value)
+{
+    $name = trim((string) $value);
+    if ($name === '')
+        return $value;
+    $code = db_query("select td_key from dh_type_detail where td_type = 'COURSE-TYPE' and td_val1 = :name limit 1",
+        array(':name' => $name))->fetchField();
+    return ($code !== FALSE && $code !== '') ? $code : $value;
+}
+
+/**
+ * Saves the rows of one application from the app: the applicant, and its extra, course-history
+ * and long-course rows when given. All of them or none (19 Dec 2026): before, a failing
+ * long-course row left a blank-status applicant behind, and every retry added another one.
+ * Returns the new application id, or 0 when nothing was saved. The reason is logged without
+ * the applicant's details.
+ */
+function _api_post_application_save($app, $app_ae, $app_ac, $app_al, $uid)
+{
+    $txn = db_transaction();
+    try
+    {
+        $app_id = db_insert('dh_applicant')->fields($app)->execute();
+        if ($app_ae !== NULL)
+        {
+            $app_ae['ae_applicant'] = $app_id;
+            $app_ae['ae_updated_by'] = $app_ae['ae_created_by'] = $uid;
+            $app_ae['ae_updated'] = $app_ae['ae_created'] = date('Y-m-d H:i:s');
+            db_insert('dh_applicant_extra')->fields($app_ae)->execute();
+        }
+        if ($app_ac !== NULL)
+        {
+            $app_ac['ac_applicant'] = $app_id;
+            $app_ac['ac_updated_by'] = $app_ac['ac_created_by'] = $uid;
+            $app_ac['ac_updated'] = $app_ac['ac_created'] = date('Y-m-d H:i:s');
+            db_insert('dh_applicant_course')->fields($app_ac)->execute();
+        }
+        if ($app_al !== NULL)
+        {
+            $app_al['al_applicant'] = $app_id;
+            db_insert('dh_applicant_lc')->fields($app_al)->execute();
+        }
+        return (int) $app_id;   // the transaction commits when $txn goes out of scope
+    }
+    catch (Exception $e)
+    {
+        $txn->rollback();
+        // The database message ends with the query and its values (the applicant's details): keep only the reason.
+        $reason = preg_replace('/:\s*(INSERT|UPDATE|SELECT|DELETE)\b.*$/is', '', $e->getMessage());
+        watchdog('Services', 'App application not saved (centre @centre, course @course): @reason',
+            array('@centre' => $app['a_center'], '@course' => $app['a_course'], '@reason' => $reason), WATCHDOG_ERROR);
+        return 0;
+    }
+}
+
 function _api_post_application( $centre, $course, $data )
 {
     log_app( "Centre: $centre, Course: $course, D: ".print_r($data, true) );
@@ -1338,11 +1399,16 @@ function _api_post_application( $centre, $course, $data )
 
         if (!isset($vals['lc_recent_sat_type']) || ( trim($vals['lc_recent_sat_type']) == ''  ) )
           return array("Result" => "Error", "Message" => 'Most Recent Course Sat not present');
-        $r['al_recent_sat_type'] = $vals['lc_recent_sat_type'];    
+        // The app sends the course type NAME; it is stored as its code, and the column holds 20 letters.
+        $r['al_recent_sat_type'] = _api_lc_course_type_code($vals['lc_recent_sat_type']);
+        if (drupal_strlen($r['al_recent_sat_type']) > 20)
+          return array("Result" => "Error", "Message" => 'Most Recent Course Sat is not a valid course type');
 
         if ( ($total_days >= 30 ) && (!isset($vals['lc_last_lc_type']) || ( trim($vals['lc_last_lc_type']) == ''  ) ))
           return array("Result" => "Error", "Message" => 'Last Long Course Type Sat not present');
-        $r['al_last_lc_type'] = $vals['lc_last_lc_type'];    
+        $r['al_last_lc_type'] = isset($vals['lc_last_lc_type']) ? _api_lc_course_type_code($vals['lc_last_lc_type']) : NULL;
+        if (drupal_strlen((string) $r['al_last_lc_type']) > 20)
+          return array("Result" => "Error", "Message" => 'Last Long Course Type Sat is not a valid course type');
                 
         if ( ($total_days >= 30 ) && (!isset($vals['lc_last_lc_date']) || ( trim($vals['lc_last_lc_date']) == ''  ) ))
           return array("Result" => "Error", "Message" => 'Last Long Course Sat Date not present');
@@ -1547,29 +1613,11 @@ function _api_post_application( $centre, $course, $data )
         }
     }
 
-    $app_id = db_insert('dh_applicant')->fields($app)->execute();
+    $app_id = _api_post_application_save($app, isset($app_ae) ? $app_ae : NULL, isset($app_ac) ? $app_ac : NULL,
+        isset($app_al) ? $app_al : NULL, $system_uids['COURSE-APPLICANT-UID']);
+    if (!$app_id)
+        return array("Result" => "Error", "Message" => 'Application could not be saved. Please try again later or contact the centre.');
     dh_send_letter('applicant', $app_id, $app['a_status'] );
-    if ( isset($app_ae) )
-    {
-        $app_ae['ae_applicant'] = $app_id;
-        $app_ae['ae_updated_by'] = $app_ae['ae_created_by'] = $system_uids['COURSE-APPLICANT-UID'];
-        $app_ae['ae_updated'] = $app_ae['ae_created'] = date('Y-m-d H:i:s');
-        db_insert('dh_applicant_extra')->fields($app_ae)->execute();                
-    }
-
-    if (isset($app_ac))
-    {
-        $app_ac['ac_applicant'] = $app_id;
-        $app_ac['ac_updated_by'] = $app_ac['ac_created_by'] = $system_uids['COURSE-APPLICANT-UID'];
-        $app_ac['ac_updated'] = $app_ac['ac_created'] = date('Y-m-d H:i:s');        
-        db_insert('dh_applicant_course')->fields($app_ac)->execute();               
-    }
-
-    if (isset($app_al))
-    {
-        $app_al['al_applicant'] = $app_id;
-        db_insert('dh_applicant_lc')->fields($app_al)->execute();               
-    }
 
     if (isset($vals['photo_name']) && ($vals['photo_name'] <> '') )
     {
