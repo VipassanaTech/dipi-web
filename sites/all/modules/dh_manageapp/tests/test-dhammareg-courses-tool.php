@@ -1,0 +1,48 @@
+<?php
+require __DIR__ . '/lib.php';
+require __DIR__ . '/dhammareg-fixture.inc';
+require_once DRUPAL_ROOT . '/sites/all/modules/dh_manageapp/inc/dhammareg-courses.inc';
+echo "DhammaReg course data tool (command line)\n";
+// Runs the tool as a child process from the Drupal root (this test is run from there too). Returns array(exit code, output).
+$TOOL = 'sites/all/modules/dh_manageapp/deploy/2026-12-dhammareg-courses.php';
+function t_tool($args) {
+  global $TOOL;
+  exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($TOOL) . ' ' . $args . ' 2>&1', $out, $code);
+  return array($code, implode("\n", $out));
+}
+$n = function ($sql, $a = array()) { return (int) db_query($sql, $a)->fetchField(); };
+$tables = array('dh_course', 'dh_course_log', 'dh_course_stat', 'dh_applicant', 'dh_applicant_reviews', 'dh_student_course', 'dh_course_teacher', 'dh_import_log', 'dh_log');
+$counts = function () use ($tables, $n) { $o = array(); foreach ($tables as $t) $o[$t] = $n("select count(*) from $t"); return $o; };
+$dir = dreg_tmpdir();
+$row = function ($site) { return array_merge(array('ZZQ1', 'ZZQ', '10day', '2011-01-02', '2011-01-13', $site, 0, 0), array_fill(0, 10, 0)); };
+$C = dreg_write_csv("$dir/c.csv", dh_dregc_course_columns(), array($row('Dhamma Thali')));
+$CU = dreg_write_csv("$dir/cu.csv", dh_dregc_course_columns(), array($row('Zzq Nowhere')));
+$T = dreg_write_csv("$dir/t.csv", dh_dregc_teacher_columns(), array(array('ZZQ', 'ZZQ1', 'Conducting', '**', '', '')));
+$files = '--courses=' . escapeshellarg($C) . ' --teachers=' . escapeshellarg($T);
+
+$before = $counts();
+foreach (array('--bogus' => 'unknown option', '--apply' => 'no files', '--courses=x' => 'one file', '--undo=dregc-1' => 'bad batch id',
+  "--undo=dregc-20991231-000000 $files" => 'undo with files', '--courses=' . escapeshellarg("$dir/none.csv") . ' --teachers=' . escapeshellarg($T) => 'a file that is not there') as $args => $what) {
+  list($code, $out) = t_tool($args);
+  t_eq($code, 1, "exit code 1: $what");
+  t_ok(strpos($out, 'DRY RUN') === FALSE && strpos($out, 'APPLY') === FALSE && strpos($out, 'UNDO') === FALSE, "nothing started: $what");
+}
+list($code, $out) = t_tool('--undo=dregc-20991231-000000 --apply');
+$line = 'No log rows for batch dregc-20991231-000000: nothing was done';            // (a local php7.3 may print a Composer notice first)
+t_ok($code == 1 && substr($out, -strlen($line)) === $line, 'an undo of a batch that never ran: one line, nothing done');
+t_eq($counts(), $before, 'the bad options wrote nothing');
+
+// A site name not in the list refuses the run, even with --apply.
+list($code, $out) = t_tool('--courses=' . escapeshellarg($CU) . ' --teachers=' . escapeshellarg($T) . ' --apply');
+t_eq($code, 1, 'an unknown site name: exit code 1');
+t_ok(strpos($out, 'REFUSED') !== FALSE && strpos($out, 'Zzq Nowhere') !== FALSE, 'and the output names the site');
+t_eq($counts(), $before, 'the refused run wrote nothing');
+
+// A dry run writes nothing and prints counts.
+list($code, $out) = t_tool($files);
+t_eq($code, 0, 'dry run: exit code 0');
+t_ok(strpos($out, 'DRY RUN (nothing is written)') !== FALSE && strpos($out, 'courses: {') !== FALSE, 'dry run: says so and prints the course counts');
+t_ok(strpos($out, 'teacher rows not added: {"not_imported":1}') !== FALSE, 'dry run: a teacher of a course that was never imported is counted as not_imported');
+t_eq($counts(), $before, 'the dry run wrote nothing');
+
+t_done();
