@@ -1,6 +1,8 @@
 <?php
 require __DIR__ . '/lib.php';
 require __DIR__ . '/dhammareg-fixture.inc';
+// A made-up location code: the real Thali import (THA) on this machine has courses on some of these dates.
+$GLOBALS['dreg_location'] = 'ZZQ';
 echo "DhammaReg import: courses and applications\n";
 function t_no_mail($type, $a_id, $event) { $GLOBALS['t_mail'][] = (int) $a_id; t_ok(FALSE, 'a letter was about to be sent'); return array('email_res_id' => 'test'); }
 $dir = dreg_tmpdir();
@@ -79,17 +81,19 @@ t_in_txn(function () use ($st, $sel, $id, $uid) {
   t_ok($ok, 'every course: this centre, the DhammaReg mark, finalized, processed (never sent to dhamma.org), no finalize mail, closed');
   t_ok(strpos($cs[1]['c_name'], '/ OSProgram /') !== FALSE, 'the OSProgram course is titled with its DhammaReg name');
   t_ok(strpos($cs[0]['c_name'], 'OSProgram') === FALSE && $cs[0]['c_description'] === NULL, 'a 10-day course has its normal title');
-  t_eq($cs[0]['il_key'], 'THA|10day|2016-03-02|2016-03-13', 'the course key in the log');
+  t_eq($cs[0]['il_key'], 'ZZQ|10day|2016-03-02|2016-03-13', 'the course key in the log');
 
   $apps = db_query("select a.*, aa.aa_left, aa.aa_left_comment, il.il_key from dh_import_log il join dh_applicant a on a.a_id = il.il_row
     join dh_applicant_attended aa on aa.aa_applicant = a.a_id where il.il_batch = :b and il.il_table = 'dh_applicant'", array(':b' => $batch))->fetchAllAssoc('il_key', PDO::FETCH_ASSOC);
   t_eq(count($apps), 6, '6 applications');
-  $a1 = $apps[$id(1) . '|THA|10day|2016-03-02|2016-03-13'];
-  $a1b = $apps[$id(1) . '|THA|3DayOld|2018-07-05|2018-07-08'];
-  $a2 = $apps[$id(2) . '|THA|10day|2016-03-02|2016-03-13'];
-  $a3 = $apps[$id(3) . '|THA|10day|2016-03-02|2016-03-13'];
-  $a4 = $apps[$id(4) . '|THA|3DayOld|2019-07-05|2019-07-08'];
-  $a5 = $apps[$id(5) . '|THA|OSProgram|2017-01-06|2017-01-08'];
+  t_eq(array_values(array_unique(array_map(function ($a) { return var_export($a['a_m_name'], TRUE); }, $apps))), array("''"), 'every saved application has an empty middle name, not a missing one');
+  t_eq((int) db_query("select count(*) from dh_student s join dh_student_log l on l.sl_student = s.s_id where l.sl_batch = :b and l.sl_action = 'created' and s.s_m_name is null", array(':b' => $batch))->fetchField(), 0, 'no new student record has a missing middle name');
+  $a1 = $apps[$id(1) . '|ZZQ|10day|2016-03-02|2016-03-13'];
+  $a1b = $apps[$id(1) . '|ZZQ|3DayOld|2018-07-05|2018-07-08'];
+  $a2 = $apps[$id(2) . '|ZZQ|10day|2016-03-02|2016-03-13'];
+  $a3 = $apps[$id(3) . '|ZZQ|10day|2016-03-02|2016-03-13'];
+  $a4 = $apps[$id(4) . '|ZZQ|3DayOld|2019-07-05|2019-07-08'];
+  $a5 = $apps[$id(5) . '|ZZQ|OSProgram|2017-01-06|2017-01-08'];
   t_eq(array($a1['a_status'], $a1['a_attended'], $a1['a_type'], $a1['a_source'], $a1['a_source_id'], $a1['a_conf_no'], substr($a1['a_created'], 0, 10)),
     array('Attended', 1, 'Student', 'DhammaReg', $id(1), NULL, '2016-03-02'), 'a completed sitter');
   t_eq(array($a2['a_status'], $a2['a_attended'], $a2['aa_left'], $a2['aa_left_comment']), array('Left', 0, 1, 'Left early (DhammaReg): emergency'), 'a left-early sitter');

@@ -82,6 +82,7 @@ $x = dh_dreg_applicant($E('ZZQ101', 'Left early', array('Sitting' => '0', 'Gende
 $a = $x['a'];
 t_eq(array($a['a_course'], $a['a_center'], $a['a_type'], $a['a_status'], $a['a_attended'], $a['a_old']), array(777, 888, 'Sevak', 'Left', 0, 1), 'a server who left: Sevak, Left, not attended, old student');
 t_eq(array($a['a_l_name'], $a['a_dob'], $a['a_gender']), array('', NULL, 'F'), 'last name "." is empty; a birth date before 1900 is none; gender from the enrollment');
+t_ok(array_key_exists('a_m_name', $a) && $a['a_m_name'] === '', 'middle name is an empty text, not missing (a missing one blanks the whole name on the lists)');
 t_eq(array($a['a_mob_country'], $a['a_phone_mobile'], strlen($a['a_phone_home'])), array(91, '9829012345', 20), 'mobile split; home phone cut to 20');
 t_eq($a['a_address'], '1 Test Road, Near Temple', 'the two address lines joined');
 t_eq(array($a['a_city'], $a['a_city_str'], $a['a_state'], $a['a_country'], $x['city']), array(NULL, 'Zzqnowhere', 'RJ', 'IN', 'text'), 'an unknown city is kept as text');

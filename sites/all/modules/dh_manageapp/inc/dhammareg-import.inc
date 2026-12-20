@@ -393,7 +393,7 @@ function dh_dreg_applicant($e, $p, $course_id, $centre, $uid)
 	$dob = dh_dreg_date($p['Birthdate']);
 	$gender = in_array($p['Gender'], array('M', 'F'), TRUE) ? $p['Gender'] : (in_array($e['Gender'], array('M', 'F'), TRUE) ? $e['Gender'] : '');
 	$a = array('a_center' => (int) $centre, 'a_course' => (int) $course_id, 'a_type' => $sevak ? 'Sevak' : 'Student',
-		'a_f_name' => $p['FirstName'], 'a_l_name' => in_array($p['LastName'], array('.', '-'), TRUE) ? '' : $p['LastName'],
+		'a_f_name' => $p['FirstName'], 'a_m_name' => '', 'a_l_name' => in_array($p['LastName'], array('.', '-'), TRUE) ? '' : $p['LastName'],
 		'a_gender' => $gender, 'a_dob' => dh_dob_known($dob) ? $dob : NULL, 'a_email' => $p['EmailAddress'],
 		'a_mob_country' => $mob_country, 'a_phone_mobile' => $mobile,
 		'a_phone_home' => mb_substr($p['HomePhone'], 0, 20), 'a_phone_office' => mb_substr($p['WorkPhone'], 0, 20),

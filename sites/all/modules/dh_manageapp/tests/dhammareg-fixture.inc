@@ -38,7 +38,7 @@ function dreg_student($id, $over = array())
 /* One made-up enrollment row as a list in header order. */
 function dreg_enroll($id, $type, $start, $end, $status = 'Completed', $over = array())
 {
-  $e = array_merge(array_fill_keys(dreg_enroll_head(), ''), array('LocationID' => 'THA', 'CourseTypeId' => $type, 'CourseStartDate' => dreg_date($start),
+  $e = array_merge(array_fill_keys(dreg_enroll_head(), ''), array('LocationID' => isset($GLOBALS['dreg_location']) ? $GLOBALS['dreg_location'] : 'THA', 'CourseTypeId' => $type, 'CourseStartDate' => dreg_date($start),
     'CourseEndDate' => dreg_date($end), 'StudentId' => $id, 'Sitting' => '1', 'PartTime' => '0', 'EnrollStatus' => $status, 'WillingToServe' => '0',
     'Gender' => 'M', 'OldStudent' => '0'), $over);
   return array_values($e);
