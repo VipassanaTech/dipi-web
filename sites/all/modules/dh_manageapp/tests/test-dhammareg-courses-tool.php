@@ -61,4 +61,21 @@ t_ok(strpos($out, 'enrollment file (CourseId): 1 rows, 1 people with a CourseId,
   'it prints what it read from the enrollment file');
 t_eq($counts(), $before, 'and wrote nothing');
 
+// --confirmed: the owner's checked teachers (TeacherId, FirstName, LastName, DipiTeacherId).
+$tid = $n('select min(t_id) from dh_teacher');
+$gone = 1 + $n('select max(t_id) from dh_teacher');
+$CF = dreg_write_csv("$dir/cf.csv", array('TeacherId', 'FirstName', 'LastName', 'DipiTeacherId'), array(array('ZZQX9', 'Zzq', 'Nobody', $tid)));
+$CFBAD = dreg_write_csv("$dir/cfbad.csv", array('TeacherId', 'FirstName', 'LastName', 'DipiTeacherId'), array(array('ZZQX9', 'Zzq', 'Nobody', $gone)));
+list($code, $out) = t_tool('--undo=dregc-20991231-000000 --confirmed=' . escapeshellarg($CF));
+t_ok($code == 1 && strpos($out, 'UNDO') === FALSE, '--undo with --confirmed: refused');
+list($code, $out) = t_tool("$files --confirmed=" . escapeshellarg($CFBAD));
+t_ok($code == 1 && strpos($out, 'Cannot read the files') !== FALSE && strpos($out, "teacher $gone") !== FALSE && strpos($out, 'Zzq') === FALSE,
+  'a DIPI teacher id that does not exist: refused, naming the id and the code, not the name');
+list($code, $out) = t_tool("$files --confirmed=" . escapeshellarg($CF));
+t_eq($code, 0, 'dry run with the owner\'s file: exit code 0');
+t_ok(strpos($out, 'teachers checked by the owner: 1 in the file') !== FALSE, 'it prints how many teachers the file holds');
+t_ok(strpos($out, "lines of the owner's file that match no teacher of a placed course (DhammaReg code): ZZQX9") !== FALSE && strpos($out, 'Nobody') === FALSE,
+  'a line that matches no teacher of a placed course is listed by its code only');
+t_eq($counts(), $before, 'and wrote nothing');
+
 t_done();

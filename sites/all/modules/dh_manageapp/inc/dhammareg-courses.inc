@@ -5,7 +5,8 @@
    - a course two centres ran on the same dates (the import made one DIPI course of it) is split when the men were at one
      centre and the women at the other: a new course for one gender, at its centre. Mixed ones wait for DhammaReg's CourseId
      (21 Dec 2026: the revised enrollment file gives each person's CourseId; with it they are split by person);
-   - adds each course's teachers (matched to DIPI teachers by name, checked against the code).
+   - adds each course's teachers (matched to DIPI teachers by name, checked against the code); a teacher whose name matched no
+     DIPI teacher is added only after the owner checked who it is (21 Dec 2026: an optional file of DhammaReg teacher => DIPI id).
    NOT included by the module: only deploy/2026-12-dhammareg-courses.php and the tests load it.
    Sends nothing: teacher rows are written directly (the teacher emails go out only from the assign screens), and no
    application status changes.
@@ -88,6 +89,49 @@ function dh_dregc_read_teachers($path)
 		$out['rows'][] = $t;
 	}
 	fclose($fh);
+	return $out;
+}
+
+/* The teachers the owner checked (21 Dec 2026): DhammaReg teachers whose name matched no DIPI teacher (code only, or not
+   found), each with the DIPI teacher they are. */
+function dh_dregc_confirmed_columns()
+{
+	return array('TeacherId', 'FirstName', 'LastName', 'DipiTeacherId');
+}
+
+/* One DhammaReg teacher of the sheet: the code as written (case and outer spaces aside) + the name (only letters count). */
+function dh_dregc_confirmed_key($tid, $first, $last)
+{
+	return strtoupper(trim((string) $tid)) . '|' . dh_dregc_norm($first) . '|' . dh_dregc_norm($last);
+}
+
+/* The owner's file: key (dh_dregc_confirmed_key) => DIPI teacher id. Refused: an id that is not a number or not a DIPI
+   teacher, and one DhammaReg teacher given two ids. Messages name the DhammaReg code and the id only, never a name. */
+function dh_dregc_read_confirmed($path)
+{
+	list($fh, $head) = dh_dreg_csv_open($path, dh_dregc_confirmed_columns());
+	$want = array_intersect_key(array_flip($head), array_flip(dh_dregc_confirmed_columns()));
+	$out = array();
+	try
+	{
+		while (($r = dh_dreg_csv_next($fh)) !== FALSE)
+		{
+			$c = dh_dreg_row($r, $want);
+			if (!preg_match('/^[1-9][0-9]*$/', $c['DipiTeacherId']))
+				throw new Exception("the DIPI teacher id of DhammaReg teacher {$c['TeacherId']} is not a number");
+			$t = (int) $c['DipiTeacherId'];
+			if (!db_query('select 1 from dh_teacher where t_id = :t', array(':t' => $t))->fetchField())
+				throw new Exception("DIPI has no teacher $t (given for DhammaReg teacher {$c['TeacherId']})");
+			$k = dh_dregc_confirmed_key($c['TeacherId'], $c['FirstName'], $c['LastName']);
+			if (isset($out[$k]) && $out[$k] != $t)
+				throw new Exception("DhammaReg teacher {$c['TeacherId']} is given two DIPI teachers ({$out[$k]} and $t)");
+			$out[$k] = $t;
+		}
+	}
+	finally
+	{
+		fclose($fh);
+	}
 	return $out;
 }
 
@@ -518,9 +562,23 @@ function dh_dregc_teacher_index()
 }
 
 /* One sheet teacher => array('how', 't_id'). Added only when the name points to exactly one DIPI teacher and the code does
-   not point to someone else ('name', 'name+code'). Not added: 'code_only' (the owner checks the names first), 'conflict',
-   'several', 'not_found', 'unknown' (** = DhammaReg does not know the teacher). */
-function dh_dregc_match($row, $idx)
+   not point to someone else ('name', 'name+code'), or when the owner's file ($confirmed, dh_dregc_read_confirmed) says
+   who it is ('confirmed'; it only fills gaps: a name match stays). Not added: 'code_only' (the owner checks the names
+   first), 'conflict', 'several', 'not_found', 'unknown' (** = DhammaReg does not know the teacher). */
+function dh_dregc_match($row, $idx, $confirmed = array())
+{
+	$m = dh_dregc_match_auto($row, $idx);
+	if ($confirmed && $m['how'] !== 'name' && $m['how'] !== 'name+code')
+	{
+		$k = dh_dregc_confirmed_key($row['TeacherId'], $row['FirstName'], $row['LastName']);
+		if (isset($confirmed[$k]))
+			return array('how' => 'confirmed', 't_id' => (int) $confirmed[$k]);
+	}
+	return $m;
+}
+
+/* The match by name and code alone. */
+function dh_dregc_match_auto($row, $idx)
 {
 	$tid = strtoupper(trim((string) $row['TeacherId']));
 	if ($tid === '' || $tid === '**')
@@ -547,14 +605,15 @@ function dh_dregc_match($row, $idx)
 }
 
 /* The teacher rows to add: array('add' => list(item, part, t_id, type, CourseId, TeacherId, how), 'skipped' => reason => rows,
-   'lists' => reason => "CourseId TeacherId" (no names), 'how' => match kind => added rows). One row per teacher per course. */
-function dh_dregc_teacher_plan($rows, $items, $idx)
+   'lists' => reason => "CourseId TeacherId" (no names), 'how' => match kind => added rows, 'confirmed_used' => key => TRUE
+   for each line of the owner's file that matched a sheet teacher). One row per teacher per course. */
+function dh_dregc_teacher_plan($rows, $items, $idx, $confirmed = array())
 {
 	$where = array();                                             // sheet CourseId => array(item, part or '' = course not placed)
 	foreach ($items as $i => $it)
 		foreach ($it['sheet_ids'] as $cid)
 			$where[$cid] = array($i, isset($it['targets'][$cid]) ? $it['targets'][$cid] : '');
-	$out = array('add' => array(), 'skipped' => array(), 'lists' => array(), 'how' => array());
+	$out = array('add' => array(), 'skipped' => array(), 'lists' => array(), 'how' => array(), 'confirmed_used' => array());
 	$seen = array();
 	foreach ($rows as $r)
 	{
@@ -567,7 +626,9 @@ function dh_dregc_teacher_plan($rows, $items, $idx)
 			$why = $items[$where[$r['CourseId']][0]]['decided'] === 'wait' ? 'course_waits' : 'twin_empty';
 		else
 		{
-			$m = dh_dregc_match($r, $idx);
+			$m = dh_dregc_match($r, $idx, $confirmed);
+			if ($m['how'] === 'confirmed')
+				$out['confirmed_used'][dh_dregc_confirmed_key($r['TeacherId'], $r['FirstName'], $r['LastName'])] = TRUE;
 			list($i, $part) = $where[$r['CourseId']];
 			if (!$m['t_id'] || $m['how'] === 'code_only')
 				$why = $m['how'];
@@ -600,7 +661,7 @@ function dh_dregc_add_teacher($course, $a, $batch, $uid)
 			'ct_updated' => $now, 'ct_updated_by' => (int) $uid))->execute();
 		$centre = (int) db_query('select c_center from dh_course where c_id = :c', array(':c' => $course))->fetchField();
 		db_insert('dh_log')->fields(array('l_center' => $centre, 'l_module' => 'Course-Teacher', 'l_identifier' => $ct, 'l_event' => 'Change',
-			'l_msg' => "Added from DhammaReg course data ({$a['type']}). Batch $batch.", 'l_tstamp' => $now, 'l_user' => (int) $uid))->execute();
+			'l_msg' => "Added from DhammaReg course data ({$a['type']}" . ((isset($a['how']) && $a['how'] === 'confirmed') ? ', checked by the owner' : '') . "). Batch $batch.", 'l_tstamp' => $now, 'l_user' => (int) $uid))->execute();
 		dh_dreg_log($batch, 'dh_course_teacher', $ct, "$course|{$a['t_id']}");
 	}
 	catch (Throwable $t)
@@ -614,8 +675,9 @@ function dh_dregc_add_teacher($course, $a, $batch, $uid)
 
 /* ---------- The run ---------- */
 
-/* Dry run (apply FALSE: writes nothing) or apply. opts: apply, batch, uid, centre, sites. Returns the summary;
-   'refused' is set (and nothing is written) when the sheet has a site name not in the list. */
+/* Dry run (apply FALSE: writes nothing) or apply. opts: apply, batch, uid, centre, sites, cids (dh_dregc_read_enrollment_ids),
+   confirmed (dh_dregc_read_confirmed). Returns the summary; 'refused' is set (and nothing is written) when the sheet has a
+   site name not in the list. */
 function dh_dregc_run($courses, $teachers, $opts)
 {
 	$apply = !empty($opts['apply']);
@@ -623,7 +685,8 @@ function dh_dregc_run($courses, $teachers, $opts)
 	$uid = (int) $opts['uid'];
 	$sum = array('courses' => array_fill_keys(array('move', 'split', 'stay', 'wait', 'no_sheet', 'done'), 0), 'apps_moved' => 0, 'apps_split' => 0,
 		'to_centre' => array(), 'teachers_added' => 0, 'teachers_existing' => 0, 'teacher_how' => array(), 'teacher_skipped' => array(),
-		'teacher_lists' => array(), 'wait_list' => array(), 'no_sheet_list' => array(), 'refused' => '', 'split_by_courseid' => 0, 'courseid_list' => array());
+		'teacher_lists' => array(), 'wait_list' => array(), 'no_sheet_list' => array(), 'refused' => '', 'split_by_courseid' => 0, 'courseid_list' => array(),
+		'confirmed_unused' => array());
 	$plan = dh_dregc_plan($courses, $opts);
 	if ($plan['unknown_sites'])
 	{
@@ -656,7 +719,10 @@ function dh_dregc_run($courses, $teachers, $opts)
 		if ($r['new_course'])
 			$plan['items'][$i]['new_course'] = $r['new_course'];
 	}
-	$tp = dh_dregc_teacher_plan($teachers, $plan['items'], dh_dregc_teacher_index());
+	$confirmed = isset($opts['confirmed']) ? $opts['confirmed'] : array();
+	$tp = dh_dregc_teacher_plan($teachers, $plan['items'], dh_dregc_teacher_index(), $confirmed);
+	foreach (array_diff_key($confirmed, $tp['confirmed_used']) as $k => $t)
+		$sum['confirmed_unused'][] = strstr($k, '|', TRUE);               // the DhammaReg code only, never the name
 	$sum['teacher_skipped'] = $tp['skipped'];
 	$sum['teacher_lists'] = $tp['lists'];
 	$sum['teacher_how'] = $tp['how'];
