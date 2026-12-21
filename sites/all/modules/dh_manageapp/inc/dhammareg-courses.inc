@@ -3,14 +3,15 @@
    Follow-up to the Thali import (owner OK 20 Dec 2026, "import everything first"):
    - puts each imported course at the centre where it was held (the sheet's CourseSite: Thali 394, Nilaya 395, Aranya 396);
    - a course two centres ran on the same dates (the import made one DIPI course of it) is split when the men were at one
-     centre and the women at the other: a new course for one gender, at its centre. Mixed ones wait for DhammaReg's CourseId;
+     centre and the women at the other: a new course for one gender, at its centre. Mixed ones wait for DhammaReg's CourseId
+     (21 Dec 2026: the revised enrollment file gives each person's CourseId; with it they are split by person);
    - adds each course's teachers (matched to DIPI teachers by name, checked against the code).
    NOT included by the module: only deploy/2026-12-dhammareg-courses.php and the tests load it.
    Sends nothing: teacher rows are written directly (the teacher emails go out only from the assign screens), and no
    application status changes.
    Every change is in dh_import_log (source DhammaReg, batch dregc-...) so dh_dregc_undo() can put it back:
      dh_course_centre   row = course,     key "<course>:<from>><to>"
-     dh_course_split    row = new course, key "<old course>:<gender moved>:<from>><to>"
+     dh_course_split    row = new course, key "<old course>:<gender moved, or P = by CourseId>:<from>><to>"
      dh_course_teacher  row = ct_id,      key "<course>|<teacher>" */
 
 require_once __DIR__ . '/dhammareg-import.inc';
@@ -90,6 +91,71 @@ function dh_dregc_read_teachers($path)
 	return $out;
 }
 
+/* A CourseId in the form used to compare: trimmed; a number without its leading zeros (the enrollment file has "0001"
+   where the course sheet has 1). */
+function dh_dregc_cid($v)
+{
+	$v = trim((string) $v);
+	if (ctype_digit($v))
+	{
+		$v = ltrim($v, '0');
+		return $v === '' ? '0' : $v;
+	}
+	return $v;
+}
+
+/* The revised enrollment file DhammaReg sent on 21 Dec 2026: no header row, 26 columns, the old 25 with CourseId as the
+   2nd. Only Completed and Left early rows count (the rows the import took); a Completed row wins over a Left one, as in
+   dh_dreg_select(). array('ids' => import application key (StudentId|location|type|start|end) => CourseId in compare
+   form, or FALSE when the person has two different CourseIds in that course; 'rows' => rows counted, 'ambiguous',
+   'no_cid' (rows without a CourseId), 'bad_date'). A file without 26 columns is refused. */
+function dh_dregc_read_enrollment_ids($path)
+{
+	$fh = @fopen($path, 'r');
+	if (!$fh)
+		throw new Exception('Cannot open the file ' . basename($path));
+	if (fread($fh, 3) !== "\xEF\xBB\xBF")
+		rewind($fh);
+	$out = array('ids' => array(), 'rows' => 0, 'ambiguous' => 0, 'no_cid' => 0, 'bad_date' => 0);
+	$found = array();                                             // key => array(status => CourseId => TRUE)
+	while (($r = dh_dreg_csv_next($fh)) !== FALSE)
+	{
+		if (count($r) != 26)
+		{
+			fclose($fh);
+			throw new Exception(basename($path) . ' has ' . count($r) . ' columns in a row; the revised enrollment file has 26, with CourseId as the 2nd');
+		}
+		$r = array_map('trim', $r);
+		$status = $r[8];
+		if ($status !== 'Completed' && $status !== 'Left early')
+			continue;                                                 // also a header row, if there is one
+		$out['rows']++;
+		$start = dh_dreg_date($r[3]);
+		$end = dh_dreg_date($r[4]);
+		if ($start === '' || $end === '')
+		{
+			$out['bad_date']++;
+			continue;
+		}
+		$cid = dh_dregc_cid($r[1]);
+		if ($cid === '' || $cid === 'NULL')
+		{
+			$out['no_cid']++;
+			continue;
+		}
+		$found[$r[5] . '|' . $r[0] . '|' . $r[2] . '|' . $start . '|' . $end][$status][$cid] = TRUE;
+	}
+	fclose($fh);
+	foreach ($found as $k => $by)
+	{
+		$ids = array_keys(isset($by['Completed']) ? $by['Completed'] : $by['Left early']);
+		$out['ids'][$k] = count($ids) == 1 ? (string) $ids[0] : FALSE;
+		if (count($ids) > 1)
+			$out['ambiguous']++;
+	}
+	return $out;
+}
+
 /* ---------- Which centre ---------- */
 
 /* The sheet's site names => DIPI centre. A name not listed refuses the whole run (never guessed).
@@ -114,7 +180,8 @@ function dh_dregc_people($c)
    course): where that course's teachers go. A twin with nobody in it gets no target (its course did not run). */
 function dh_dregc_decide($group, $sites, $source)
 {
-	$d = array('decided' => 'no_sheet', 'to' => $source, 'split_gender' => '', 'split_to' => 0, 'targets' => array(), 'sheet_ids' => array());
+	$d = array('decided' => 'no_sheet', 'to' => $source, 'split_gender' => '', 'split_to' => 0, 'targets' => array(), 'sheet_ids' => array(),
+		'split_by' => '', 'split_apps' => array(), 'wait_why' => '', 'parts' => array());
 	if (!$group)
 		return $d;
 	$centre = array();
@@ -148,7 +215,7 @@ function dh_dregc_decide($group, $sites, $source)
 	{
 		$mc = array_keys($at['M'])[0];
 		$fc = array_keys($at['F'])[0];
-		$d = array_merge($d, array('decided' => 'split', 'to' => $mc, 'split_gender' => 'F', 'split_to' => $fc));
+		$d = array_merge($d, array('decided' => 'split', 'to' => $mc, 'split_gender' => 'F', 'split_to' => $fc, 'split_by' => 'gender'));
 		foreach ($centre as $cid => $ce)
 			if ($ce == $mc || $ce == $fc)
 				$d['targets'][$cid] = $ce == $mc ? 'orig' : 'new';
@@ -158,7 +225,88 @@ function dh_dregc_decide($group, $sites, $source)
 	return $d;
 }
 
-/* The plan for every imported course of the centre (opts: 'centre' = where the import put them, default Thali; 'sites').
+/* For a course the sheet alone cannot place (it waits): each person's CourseId from the revised enrollment file says
+   where they sat. $persons = application => CourseId in compare form (FALSE = two CourseIds, NULL = not in the file).
+   Everybody at one centre: move or stay. People at two centres: split; the centre with more people keeps the DIPI course
+   (a tie: the course's own centre, else the lower centre number), the others (split_apps) go to a new course at theirs.
+   Waits (wait_why says why) when any person has no usable CourseId, or people sat at three centres. parts = centre =>
+   applications there. */
+function dh_dregc_decide_by_person($group, $sites, $source, $persons)
+{
+	$d = dh_dregc_decide($group, $sites, $source);
+	$d = array_merge($d, array('decided' => 'wait', 'to' => $source, 'split_gender' => '', 'split_to' => 0, 'targets' => array(),
+		'split_by' => '', 'split_apps' => array(), 'wait_why' => '', 'parts' => array()));
+	$centre = array();                                            // CourseId in compare form => centre
+	$orig_id = array();                                           // CourseId in compare form => the sheet's own CourseId
+	foreach ($group as $c)
+	{
+		$centre[dh_dregc_cid($c['CourseId'])] = (int) $sites[$c['CourseSite']];
+		$orig_id[dh_dregc_cid($c['CourseId'])] = $c['CourseId'];
+	}
+	if (!$persons)
+	{
+		$d['wait_why'] = 'nobody in the course';
+		return $d;
+	}
+	$bad = array('no CourseId' => 0, 'two CourseIds' => 0, 'a CourseId of another course' => 0);
+	$at = array();                                                // centre => applications
+	foreach ($persons as $a => $cid)
+	{
+		if ($cid === NULL)
+			$bad['no CourseId']++;
+		elseif ($cid === FALSE)
+			$bad['two CourseIds']++;
+		elseif (!isset($centre[(string) $cid]))
+			$bad['a CourseId of another course']++;
+		else
+			$at[$centre[(string) $cid]][] = (int) $a;
+	}
+	$why = array();
+	foreach ($bad as $what => $n)
+		if ($n)
+			$why[] = "$what for $n " . ($n == 1 ? 'person' : 'people');
+	if ($why)
+	{
+		$d['wait_why'] = implode('; ', $why);
+		return $d;
+	}
+	if (count($at) > 2)
+	{
+		$d['wait_why'] = 'people at ' . count($at) . ' centres';
+		return $d;
+	}
+	ksort($at);
+	foreach ($at as $ce => $apps)
+	{
+		sort($at[$ce]);
+		$d['parts'][$ce] = count($apps);
+	}
+	$order = array_keys($at);
+	usort($order, function ($x, $y) use ($at, $source) {
+		if (count($at[$x]) != count($at[$y]))
+			return count($at[$y]) - count($at[$x]);              // more people first
+		if (($x == $source) != ($y == $source))
+			return $x == $source ? -1 : 1;                         // then the course's own centre
+		return $x - $y;                                          // then the lower centre number
+	});
+	$d['to'] = $order[0];
+	if (count($order) == 1)
+		$d['decided'] = $d['to'] == $source ? 'stay' : 'move';
+	else
+	{
+		$d['decided'] = 'split';
+		$d['split_by'] = 'courseid';
+		$d['split_to'] = $order[1];
+		$d['split_apps'] = $at[$order[1]];
+	}
+	foreach ($centre as $cid => $ce)
+		if ($ce == $d['to'] || ($d['split_to'] && $ce == $d['split_to']))
+			$d['targets'][$orig_id[$cid]] = $ce == $d['to'] ? 'orig' : 'new';
+	return $d;
+}
+
+/* The plan for every imported course of the centre (opts: 'centre' = where the import put them, default Thali; 'sites';
+   'cids' = dh_dregc_read_enrollment_ids() ids: a course the sheet cannot place is then placed by each person's CourseId).
    array('items' => list of the decision + c_id, key, centre (now), state todo|done, new_course (a split already made),
    'unknown_sites' => site name => sheet courses). A course an earlier run already moved or split is 'done'. */
 function dh_dregc_plan($courses, $opts)
@@ -182,7 +330,7 @@ function dh_dregc_plan($courses, $opts)
 	{
 		if ($l->il_table === 'dh_course_centre' && preg_match('/^(\d+):(\d+)>(\d+)$/', $l->il_key, $m) && (int) $m[2] == $source)
 			$done[(int) $m[1]]['move'] = TRUE;
-		elseif ($l->il_table === 'dh_course_split' && preg_match('/^(\d+):([MF]):(\d+)>(\d+)$/', $l->il_key, $m) && (int) $m[3] == $source)
+		elseif ($l->il_table === 'dh_course_split' && preg_match('/^(\d+):([MFP]):(\d+)>(\d+)$/', $l->il_key, $m) && (int) $m[3] == $source)
 			$done[(int) $m[1]]['split'] = (int) $l->il_row;
 	}
 	$items = array();
@@ -193,11 +341,26 @@ function dh_dregc_plan($courses, $opts)
 		$cid = (int) $r->il_row;
 		if ((int) $r->c_center != $source && !isset($done[$cid]))
 			continue;                                               // not this centre's (or staff moved it): never touched
-		$items[] = dh_dregc_decide(isset($group[$r->il_key]) ? $group[$r->il_key] : array(), $sites, $source) + array('c_id' => $cid,
-			'key' => $r->il_key, 'centre' => (int) $r->c_center, 'state' => isset($done[$cid]) ? 'done' : 'todo',
-			'new_course' => isset($done[$cid]['split']) ? $done[$cid]['split'] : 0);
+		$g = isset($group[$r->il_key]) ? $group[$r->il_key] : array();
+		$new = isset($done[$cid]['split']) ? $done[$cid]['split'] : 0;
+		$d = dh_dregc_decide($g, $sites, $source);
+		if ($d['decided'] === 'wait' && isset($opts['cids']))
+			$d = dh_dregc_decide_by_person($g, $sites, $source, dh_dregc_persons($new ? array($cid, $new) : array($cid), $opts['cids']));
+		$items[] = $d + array('c_id' => $cid, 'key' => $r->il_key, 'centre' => (int) $r->c_center, 'state' => isset($done[$cid]) ? 'done' : 'todo',
+			'new_course' => $new);
 	}
 	return array('items' => $items, 'unknown_sites' => $unknown);
+}
+
+/* The applications of the courses (the DIPI course and, once split, its new course) => their CourseId from $cids
+   (NULL: not imported, or not in the enrollment file; FALSE: two CourseIds). */
+function dh_dregc_persons($courses, $cids)
+{
+	$out = array();
+	foreach (db_query("select a.a_id, il.il_key from dh_applicant a left join dh_import_log il on il.il_table = 'dh_applicant' and il.il_row = a.a_id
+		and il.il_source = :s where a.a_course in (:c) order by a.a_id", array(':s' => DH_DREG_SOURCE, ':c' => $courses)) as $r)
+		$out[(int) $r->a_id] = ($r->il_key !== NULL && array_key_exists($r->il_key, $cids)) ? $cids[$r->il_key] : NULL;
+	return $out;
 }
 
 /* ---------- Moving and splitting ---------- */
@@ -250,7 +413,8 @@ function dh_dregc_count_item($it)
 	$r = array('moved' => 0, 'split' => 0, 'new_course' => 0);
 	$all = $n('select count(*) from dh_applicant where a_course = :c', array(':c' => $it['c_id']));
 	if ($it['decided'] === 'split')
-		$r['split'] = $n('select count(*) from dh_applicant where a_course = :c and a_gender = :g', array(':c' => $it['c_id'], ':g' => $it['split_gender']));
+		$r['split'] = $it['split_by'] === 'courseid' ? count($it['split_apps'])
+			: $n('select count(*) from dh_applicant where a_course = :c and a_gender = :g', array(':c' => $it['c_id'], ':g' => $it['split_gender']));
 	if ($it['to'] != $it['centre'])
 		$r['moved'] = $all - $r['split'];
 	return $r;
@@ -270,21 +434,39 @@ function dh_dregc_apply_item($it, $batch, $uid)
 			$g = $it['split_gender'];
 			$to2 = (int) $it['split_to'];
 			$who = $g === 'F' ? 'women' : 'men';
-			$apps = db_query('select a_id from dh_applicant where a_course = :c and a_gender = :g', array(':c' => $cid, ':g' => $g))->fetchCol();
+			$byid = $it['split_by'] === 'courseid';
+			if ($byid)
+			{
+				$apps = array_map('intval', $it['split_apps']);
+				if (!$apps || (int) db_query('select count(*) from dh_applicant where a_course = :c and a_id in (:a)', array(':c' => $cid, ':a' => $apps))->fetchField() != count($apps))
+					throw new Exception("Course $cid: its applications changed since the plan was made");
+			}
+			else
+				$apps = db_query('select a_id from dh_applicant where a_course = :c and a_gender = :g', array(':c' => $cid, ':g' => $g))->fetchCol();
 			$new = dh_dregc_copy_course($cid, $to2, $batch, $uid);
 			if ($apps)
 			{
-				db_update('dh_applicant')->fields(array('a_course' => $new, 'a_center' => $to2))->condition('a_id', $apps, 'IN')->execute();
+				db_update('dh_applicant')->fields(array('a_course' => $new, 'a_center' => $to2))->condition('a_id', $apps, 'IN')->condition('a_course', $cid)->execute();
 				db_update('dh_student_course')->fields(array('sc_course' => $new, 'sc_center' => $to2))->condition('sc_course', $cid)->condition('sc_applicant', $apps, 'IN')->execute();
 				db_update('dh_applicant_reviews')->fields(array('ar_center' => $to2))->condition('ar_applicant', $apps, 'IN')->execute();
 			}
-			dh_dreg_log($batch, 'dh_course_split', $new, "$cid:$g:$from>$to2");
+			dh_dreg_log($batch, 'dh_course_split', $new, $cid . ':' . ($byid ? 'P' : $g) . ":$from>$to2");
 			dh_dregc_stat($cid);
 			dh_dregc_stat($new);
-			dh_course_log_note($cid, 'dhammareg', "Split by gender: the $who (" . count($apps) . " applications) moved to course $new at "
-				. dh_dregc_centre_name($to2) . ", where the DhammaReg course data says they sat. Batch $batch.", $uid);
-			dh_course_log_note($new, 'dhammareg', "Made from course $cid: its $who (" . count($apps) . " applications), who sat at this centre "
-				. "as the DhammaReg course data says. Batch $batch.", $uid);
+			if ($byid)
+			{
+				dh_course_log_note($cid, 'dhammareg', 'Split by CourseId: ' . count($apps) . " applications moved to course $new at "
+					. dh_dregc_centre_name($to2) . ", where each person's DhammaReg CourseId says they sat. Batch $batch.", $uid);
+				dh_course_log_note($new, 'dhammareg', "Made from course $cid: " . count($apps) . " applications whose DhammaReg CourseId says "
+					. "they sat at this centre. Batch $batch.", $uid);
+			}
+			else
+			{
+				dh_course_log_note($cid, 'dhammareg', "Split by gender: the $who (" . count($apps) . " applications) moved to course $new at "
+					. dh_dregc_centre_name($to2) . ", where the DhammaReg course data says they sat. Batch $batch.", $uid);
+				dh_course_log_note($new, 'dhammareg', "Made from course $cid: its $who (" . count($apps) . " applications), who sat at this centre "
+					. "as the DhammaReg course data says. Batch $batch.", $uid);
+			}
 			$r['split'] = count($apps);
 			$r['new_course'] = $new;
 		}
@@ -441,7 +623,7 @@ function dh_dregc_run($courses, $teachers, $opts)
 	$uid = (int) $opts['uid'];
 	$sum = array('courses' => array_fill_keys(array('move', 'split', 'stay', 'wait', 'no_sheet', 'done'), 0), 'apps_moved' => 0, 'apps_split' => 0,
 		'to_centre' => array(), 'teachers_added' => 0, 'teachers_existing' => 0, 'teacher_how' => array(), 'teacher_skipped' => array(),
-		'teacher_lists' => array(), 'wait_list' => array(), 'no_sheet_list' => array(), 'refused' => '');
+		'teacher_lists' => array(), 'wait_list' => array(), 'no_sheet_list' => array(), 'refused' => '', 'split_by_courseid' => 0, 'courseid_list' => array());
 	$plan = dh_dregc_plan($courses, $opts);
 	if ($plan['unknown_sites'])
 	{
@@ -454,7 +636,14 @@ function dh_dregc_run($courses, $teachers, $opts)
 		if ($it['state'] === 'done')
 			continue;
 		if ($it['decided'] === 'wait')
-			$sum['wait_list'][] = $it['c_id'] . ' ' . $it['key'];
+			$sum['wait_list'][] = $it['c_id'] . ' ' . $it['key'] . ($it['wait_why'] !== '' ? " ({$it['wait_why']})" : '');
+		if ($it['parts'])
+		{
+			$sum['courseid_list'][] = $it['c_id'] . ' ' . $it['key'] . ' ' . $it['decided'] . ': people per centre ' . json_encode($it['parts'])
+				. ', course at ' . $it['to'] . ($it['split_to'] ? ', new course at ' . $it['split_to'] : '');
+			if ($it['decided'] === 'split')
+				$sum['split_by_courseid']++;
+		}
 		if ($it['decided'] === 'no_sheet')
 			$sum['no_sheet_list'][] = $it['c_id'] . ' ' . $it['key'];
 		if ($it['decided'] !== 'move' && $it['decided'] !== 'split')

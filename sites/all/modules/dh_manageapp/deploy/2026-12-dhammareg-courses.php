@@ -4,6 +4,8 @@
 //   php7.3 sites/all/modules/dh_manageapp/deploy/2026-12-dhammareg-courses.php --courses=FILE --teachers=FILE           dry run (writes nothing)
 //   php7.3 sites/all/modules/dh_manageapp/deploy/2026-12-dhammareg-courses.php --courses=FILE --teachers=FILE --apply   apply (prints the batch id)
 //   php7.3 sites/all/modules/dh_manageapp/deploy/2026-12-dhammareg-courses.php --undo=dregc-YYYYMMDD-HHMMSS           what the undo would do; add --apply to undo
+// Add --enrollments=FILE (DhammaReg's revised enrollment file: no header, CourseId as the 2nd of 26 columns) to place the
+// courses the sheet alone cannot place (two centres, same dates) by each person's CourseId.
 // Running the apply again is safe: what is done is skipped. Undo this before undoing the import itself.
 // Prints counts, DIPI course ids, course keys and DhammaReg CourseId / TeacherId only: never names.
 // Exit 1 when the run was refused or stopped, or the undo failed.
@@ -20,10 +22,11 @@ foreach (array_slice($argv, 1) as $a)
   if ($a === '--apply') $o['apply'] = TRUE;
   elseif (preg_match('/^--courses=(.+)$/', $a, $m)) $o['courses'] = $m[1];
   elseif (preg_match('/^--teachers=(.+)$/', $a, $m)) $o['teachers'] = $m[1];
+  elseif (preg_match('/^--enrollments=(.+)$/', $a, $m)) $o['enrollments'] = $m[1];
   elseif (preg_match('/^--undo=(dregc-\d{8}-\d{6})$/', $a, $m)) $o['undo'] = $m[1];
   else { echo "Unknown option: $a (a mistyped option could do the wrong thing, so nothing was done)\n"; exit(1); }
 }
-if (!empty($o['undo']) && (isset($o['courses']) || isset($o['teachers']))) { echo "--undo takes only --apply. Nothing was done.\n"; exit(1); }
+if (!empty($o['undo']) && (isset($o['courses']) || isset($o['teachers']) || isset($o['enrollments']))) { echo "--undo takes only --apply. Nothing was done.\n"; exit(1); }
 if (empty($o['undo']) && (empty($o['courses']) || empty($o['teachers']))) { echo "Give --courses=FILE and --teachers=FILE (or --undo=BATCH). Nothing was done.\n"; exit(1); }
 foreach (array_unique(dh_dregc_site_centres()) as $c)
   if (!db_query('select 1 from dh_center where c_id = :c', array(':c' => $c))->fetchField()) { echo "Centre $c does not exist here. Nothing was done.\n"; exit(1); }
@@ -59,6 +62,7 @@ try
 {
   $c = dh_dregc_read_courses($o['courses']);
   $t = dh_dregc_read_teachers($o['teachers']);
+  $ids = isset($o['enrollments']) ? dh_dregc_read_enrollment_ids($o['enrollments']) : NULL;
 }
 catch (Throwable $e)
 {
@@ -67,11 +71,14 @@ catch (Throwable $e)
   exit(1);
 }
 echo 'course sheet: ' . count($c['courses']) . " courses ({$c['skipped']} rows skipped); teachers: " . count($t['rows']) . " rows ({$t['skipped']} skipped)\n";
+if ($ids)
+  echo "enrollment file (CourseId): {$ids['rows']} rows, " . (count($ids['ids']) - $ids['ambiguous']) . " people with a CourseId, {$ids['ambiguous']} with two CourseIds, "
+    . "{$ids['no_cid']} rows without a CourseId, {$ids['bad_date']} with a bad date\n";
 $batch = 'dregc-' . date('Ymd-His');
 echo ($o['apply'] ? "APPLY, batch id $batch" : 'DRY RUN (nothing is written)') . ", letters OFF\n";
 try
 {
-  $s = dh_dregc_run($c['courses'], $t['rows'], array('apply' => $o['apply'], 'batch' => $batch, 'uid' => $uid));
+  $s = dh_dregc_run($c['courses'], $t['rows'], array('apply' => $o['apply'], 'batch' => $batch, 'uid' => $uid) + ($ids ? array('cids' => $ids['ids']) : array()));
 }
 catch (Throwable $e)
 {
@@ -91,6 +98,7 @@ echo 'teacher rows not added: ' . json_encode($s['teacher_skipped']) . "\n";
 foreach (array('code_only', 'conflict', 'several', 'not_found', 'role') as $k)
   if (!empty($s['teacher_lists'][$k]))
     echo "  $k (CourseId TeacherId): " . implode(', ', $s['teacher_lists'][$k]) . "\n";
+if ($s['courseid_list']) echo "courses placed by CourseId ({$s['split_by_courseid']} split; DIPI id, key, what, centres):\n  " . implode("\n  ", $s['courseid_list']) . "\n";
 if ($s['wait_list']) echo "courses that wait for DhammaReg's CourseId (DIPI id, key):\n  " . implode("\n  ", $s['wait_list']) . "\n";
 if ($s['no_sheet_list']) echo "imported courses not in the sheet (DIPI id, key):\n  " . implode("\n  ", $s['no_sheet_list']) . "\n";
 lock_release('dh_student_backfill');

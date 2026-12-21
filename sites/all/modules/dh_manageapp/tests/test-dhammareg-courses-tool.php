@@ -45,4 +45,20 @@ t_ok(strpos($out, 'DRY RUN (nothing is written)') !== FALSE && strpos($out, 'cou
 t_ok(strpos($out, 'teacher rows not added: {"not_imported":1}') !== FALSE, 'dry run: a teacher of a course that was never imported is counted as not_imported');
 t_eq($counts(), $before, 'the dry run wrote nothing');
 
+// --enrollments: the revised enrollment file (no header, CourseId as the 2nd of 26 columns) places courses that wait.
+$GLOBALS['dreg_location'] = 'ZZQ';
+$e = dreg_enroll('ZZQT1', '10day', '2011-01-02', '2011-01-13');
+$plain = function ($path, $rows) { $s = ''; foreach ($rows as $r) $s .= '"' . implode('","', $r) . "\"\r\n"; file_put_contents($path, $s); return $path; };
+$E = $plain("$dir/e.csv", array(array_merge(array($e[0], 'ZZQ1'), array_slice($e, 1))));
+$EOLD = $plain("$dir/eold.csv", array($e));
+list($code, $out) = t_tool("$files --enrollments=" . escapeshellarg($EOLD));
+t_ok($code == 1 && strpos($out, 'Cannot read the files') !== FALSE && strpos($out, 'CourseId') !== FALSE, 'the old enrollment file (25 columns) is refused, saying why');
+list($code, $out) = t_tool('--undo=dregc-20991231-000000 --enrollments=' . escapeshellarg($E));
+t_ok($code == 1 && strpos($out, 'UNDO') === FALSE, '--undo with --enrollments: refused');
+list($code, $out) = t_tool("$files --enrollments=" . escapeshellarg($E));
+t_eq($code, 0, 'dry run with the enrollment file: exit code 0');
+t_ok(strpos($out, 'enrollment file (CourseId): 1 rows, 1 people with a CourseId, 0 with two CourseIds, 0 rows without a CourseId, 0 with a bad date') !== FALSE,
+  'it prints what it read from the enrollment file');
+t_eq($counts(), $before, 'and wrote nothing');
+
 t_done();
