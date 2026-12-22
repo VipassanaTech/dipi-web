@@ -78,5 +78,6 @@ preg_match('/function _move_to_centre_course\(\).*?\n}\n/s', $src, $m);
 t_ok(!empty($m[0]) && preg_match('/db_update\(.dh_applicant.\).*dh_send_transfer_email\(\$app_id, \$rs\[.a_course.\], \$new_course\)/s', $m[0]), 'registrar Transfer: email after the move');
 $src = file_get_contents(__DIR__ . '/../../dipi_api/dipi_api.module');
 preg_match('/function _api_sms_keyword_transfer\(.*?\n}\n/s', $src, $m);
-t_ok(!empty($m[0]) && preg_match('/a_transferred_course.*dh_send_transfer_email\(\$r\[.a_id.\], \$r\[.a_course.\], \$new_course\[.c_id.\]\)/s', $m[0]), 'TRANSFER keyword (WhatsApp / SMS / API): email after the move');
+// Since 22 Dec 2026 the move is _api_transfer_move() (test-api-transfer-query.php checks what it changes).
+t_ok(!empty($m[0]) && preg_match('/_api_transfer_move\(\$r, \$new_course\);.*dh_send_transfer_email\(\$r\[.a_id.\], \$r\[.a_course.\], \$new_course\[.c_id.\]\)/s', $m[0]), 'TRANSFER keyword (WhatsApp / SMS / API): email after the move');
 t_done();

@@ -2421,30 +2421,67 @@ function _api_transfer_application( $data )
     return _api_sms_keyword_transfer($data['phone'], $data['centre'], $data['start_date'], $data['appid']);    
 }
 
+/**
+ * The start date typed in a TRANSFER message, as YYYY-MM-DD, or '' when it is not a date.
+ * Real messages that moved an application were written 2027-02-17, 2027-2-7 and 2027/02/17,
+ * so all of those are accepted (22 Dec 2026).
+ */
+function _api_transfer_date($typed)
+{
+    if (!preg_match('#^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$#', trim((string) $typed), $m))
+        return '';
+    if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1]))
+        return '';
+    return sprintf('%04d-%02d-%02d', $m[1], $m[2], $m[3]);
+}
+
+/**
+ * Moves an application to the new course and logs it, as TRANSFER always has.
+ * $app: a_id, a_course, a_status, c_name. $new_course: c_id, c_center.
+ */
+function _api_transfer_move($app, $new_course)
+{
+    db_query("update dh_applicant set a_center = :centre, a_transferred_course = :old, a_course = :new where a_id = :id",
+      array(':centre' => $new_course['c_center'], ':old' => $app['a_course'], ':new' => $new_course['c_id'], ':id' => $app['a_id']));
+    $msg = 'Re-Applied from '.$app['c_name']." (".$app['a_status'].") ";
+    logit($new_course['c_id'], 'Status Change', $app['a_id'], $msg );
+}
+
+/*
+ * TRANSFER <centre> <date> [AppID], by WhatsApp, SMS or the app API.
+ * The centre and date words used to be pasted into the queries, so a quote mark in a
+ * message changed the query itself (22 Dec 2026). Now every value is given to the
+ * query separately, the date must be a date and the AppID a number.
+ */
 function _api_sms_keyword_transfer($phone, $centre, $start_date, $id)
 {
-    $phone = addslashes($phone);
-    $count_q = "select count(a_id) from dh_applicant left join dh_course on (a_course=c_id) 
-      where date_format(c_start, '%Y%m%d') >= ".date("Ymd")." and CONCAT(a_mob_country,a_phone_mobile)='$phone'";
+    $start_date = _api_transfer_date($start_date);
+    if ($start_date === '')
+        return "TRANSFER <centre> <YYYY-mm-dd>\nPlease send in above format";
+    $id = trim((string) $id);
+    if ($id <> '' && !ctype_digit($id))
+        return "AppID must be numeric";
 
-    $q = "select a_id, a_status, CONCAT_WS(' ', NULLIF(TRIM(a_f_name),''), NULLIF(TRIM(a_m_name),''), NULLIF(TRIM(a_l_name),'')) as 'name', a_conf_no, a_gender, a_old, a_type, a_course, c_name, c_course_type, td_val3  from dh_applicant
-      left join dh_course on (a_course=c_id) 
-      left join dh_type_detail on (c_course_type=td_id)
-      where date_format(c_start, '%Y%m%d') >= ".date("Ymd")." and CONCAT(a_mob_country,a_phone_mobile)='$phone'";
+    $where = " where date_format(c_start, '%Y%m%d') >= :today and CONCAT(a_mob_country,a_phone_mobile) = :phone";
+    $args = array(':today' => date("Ymd"), ':phone' => (string) $phone);
     if ($id <> '')
     {
-        $id = addslashes($id);
-        $q .= " and a_id='$id'";
-        $count_q .= " and a_id='$id'";
+        $where .= " and a_id = :id";
+        $args[':id'] = $id;
     }
-    $records = db_query($count_q)->fetchField();
+    $count_q = "select count(a_id) from dh_applicant left join dh_course on (a_course=c_id)".$where;
+
+    $q = "select a_id, a_status, CONCAT_WS(' ', NULLIF(TRIM(a_f_name),''), NULLIF(TRIM(a_m_name),''), NULLIF(TRIM(a_l_name),'')) as 'name', a_conf_no, a_gender, a_old, a_type, a_course, c_name, c_course_type, td_val3  from dh_applicant
+      left join dh_course on (a_course=c_id)
+      left join dh_type_detail on (c_course_type=td_id)".$where;
+    $records = db_query($count_q, $args)->fetchField();
     $out = '';
 
     if ( $records == 0 )
-        return "No applications found for this phone number";        
+        return "No applications found for this phone number";
     elseif ($records > 1)
     {
-        $res = db_query($q);
+        $res = db_query($q, $args);
         while($r = $res->fetchAssoc())
         {
           $out .= "AppID: ".$r['a_id']."\n".$r['c_name']."\n".$r['name']." - ".$r['a_status'];
@@ -2456,7 +2493,7 @@ function _api_sms_keyword_transfer($phone, $centre, $start_date, $id)
     }
     else
     {
-        $res = db_query($q);
+        $res = db_query($q, $args);
         $r = $res->fetchAssoc();
 
         if ($r['td_val3'] == 'LC')
@@ -2465,17 +2502,17 @@ function _api_sms_keyword_transfer($phone, $centre, $start_date, $id)
             return $out;
         }
 
-        $q = "select co.c_id, co.c_center, co.c_name from dh_course co left join dh_center c on co.c_center=c.c_id where 
-          c_subdomain='$centre' and c_start='$start_date' and c_course_type='".$r['c_course_type']."' limit 1";
-        $new_course = db_query($q)->fetchAssoc();
-        if ( $new_course['c_id'] == '' )
+        $q = "select co.c_id, co.c_center, co.c_name from dh_course co left join dh_center c on co.c_center=c.c_id where
+          c_subdomain = :centre and c_start = :start and c_course_type = :type limit 1";
+        $new_course = db_query($q, array(':centre' => (string) $centre, ':start' => $start_date, ':type' => $r['c_course_type']))->fetchAssoc();
+        if ( empty($new_course['c_id']) )
         {
             $out = "No course found for centre $centre for date $start_date with same course type";
             return $out;
         }
-        $q = "select c_status, c_status_nf, c_status_nm, c_status_om, c_status_of, c_status_svr_f, c_status_svr_m from 
-          dh_course where c_id=".$new_course['c_id'];
-        $check = db_query($q)->fetchAssoc();
+        $q = "select c_status, c_status_nf, c_status_nm, c_status_om, c_status_of, c_status_svr_f, c_status_svr_m from
+          dh_course where c_id = :c";
+        $check = db_query($q, array(':c' => $new_course['c_id']))->fetchAssoc();
 
         $sevak = (strtolower($r['a_type']) == 'sevak' )?1:0;
         $old = $r['a_old']?'o':'n';
@@ -2491,10 +2528,7 @@ function _api_sms_keyword_transfer($phone, $centre, $start_date, $id)
             $out = "Unable to transfer to ".$new_course['c_name']." as either course status is FULL/Closed";
             return $out;
         }
-        $q = "update dh_applicant set a_center='{$new_course['c_center']}', a_transferred_course='{$r['a_course']}', a_course='{$new_course['c_id']}' where a_id='{$r['a_id']}'";
-        db_query($q);
-        $msg = 'Re-Applied from '.$r['c_name']." (".$r['a_status'].") ";
-        logit($new_course['c_id'], 'Status Change', $r['a_id'], $msg );
+        _api_transfer_move($r, $new_course);
         // Tell the applicant where the application is now (dh_manageapp inc/letters.inc).
         dh_send_transfer_email($r['a_id'], $r['a_course'], $new_course['c_id']);
 
