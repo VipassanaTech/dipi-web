@@ -209,7 +209,6 @@ function dh_addedit_centre()
 
 function dh_ma_centre_form($form, &$form_state, $edit_data = array())
 {
-	include_once(drupal_get_path('module', 'dh_manageapp').'/inc/qrcode.inc');
 	drupal_add_library('system', 'ui.core');
 	drupal_add_library('system', 'ui.dialog');
 	drupal_add_library('system', 'ui.datepicker');
@@ -226,23 +225,19 @@ function dh_ma_centre_form($form, &$form_state, $edit_data = array())
 		$add = 1;
 	$group = 'Centre Details';
 	$form['#attributes'] = array('class' => array('container-inline'));
-	$identifier = '';
-	$city_name = ''; $qr_code_img = '';
+	$city_name = '';
 	if (!$add)
 	{
 		$form['b'] = array('#markup' => '<h2>'.l("Back to Centre Dashboard", "centre/".arg(1)).'</h2>');
-		$ID_CODE =  simple_crypt(arg(1));
-		$identifier = 'Identifier: '.$ID_CODE;
-		$qr_code = drupal_get_path('module', 'dh_manageapp').'/cache/centre-'.arg(1).'.png';
-		QRcode::png($ID_CODE, $qr_code);
-		$qr_code_img = '<img src="/'.$qr_code.'" />';
+		/* The "Identifier" and QR code that used to show here were removed on 22 Dec 2026: the only
+		   thing that read them (the applicant site's address-proof page) is blocked. */
 		if ($edit_data['c_city'] <> '')
 			$city_name = db_query("select c_name from dh_city where c_id='".$edit_data['c_city']."'")->fetchField();
 	}
 
 	$form[$group] = array('#type' => 'fieldset', '#title' => $group,  '#collapsible' => true, '#collapsed' => true);
 	$form[$group]['c_name'] = array('#title' => 'Centre Name', '#type' => 'textfield', '#size' => '50', '#weight' => 1, 
-		'#default_value' => $add?'':$edit_data['c_name'], '#required' => 1, '#suffix' => $identifier.$qr_code_img  );
+		'#default_value' => $add?'':$edit_data['c_name'], '#required' => 1, );
 	if(user_has_role(3)){
 		$form[$group]['c_vri'] = array('#title' => 'Enable VRI Schedule', '#type' => 'radios', '#weight' => 1.1,
 			'#options' => array(1 => 'Yes', 0 => 'No'), 

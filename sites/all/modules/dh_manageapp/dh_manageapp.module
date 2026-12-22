@@ -3144,27 +3144,6 @@ function dh_system_uid()
 	return $uid;
 }
 
-function simple_crypt( $string, $action = 'e' )
-{
-    // you may change these values to your own
-    $secret_key = 'DHAMMA4ALL_ANICCA';
-    $secret_iv = 'THIS_IS_THE_END';
-
-    $output = false;
-    $encrypt_method = "AES-256-CBC";
-    $key = hash( 'sha256', $secret_key );
-    $iv = substr( hash( 'sha256', $secret_iv ), 0, 16 );
-
-    if( $action == 'e' ) {
-        $output = base64_encode( openssl_encrypt( $string, $encrypt_method, $key, 0, $iv ) );
-    }
-    else if( $action == 'd' ){
-        $output = openssl_decrypt( base64_decode( $string ), $encrypt_method, $key, 0, $iv );
-    }
-    return $output;
-}
-
-
 function dh_manageapp_lock_acquire($name, $timeout = 30.0, $delay = 30) 
 {
   return (
