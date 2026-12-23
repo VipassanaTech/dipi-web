@@ -58,9 +58,13 @@ t_in_txn(function () {
   t_eq(fl_uid('ZZQF3.M'), 0, 'Inactive teacher, empty password: no account');
   t_eq(count(fl_mails()), 0, 'login tries send no email');
   foreach (array('user_login', 'user_login_block') as $fid) {
-    $fs = array(); $f = drupal_retrieve_form($fid, $fs); drupal_prepare_form($fid, $f, $fs);
+    fl_anon(); $f = drupal_get_form($fid);
+    t_ok(in_array('user_login_final_validate', (array) $f['#validate'], TRUE), "$fid built with Drupal's own checks");
     t_ok(!in_array('dh_atportal_login_validate', (array) $f['#validate'], TRUE), "$fid has no AT Portal first-login check");
   }
+
+  $f = drupal_get_form('user_pass');
+  t_eq(array_slice((array) $f['#validate'], 0, 2), array('dh_atportal_passreset_validate', 'user_pass_validate'), 'user_pass: AT Portal check runs first, then the normal one');
 
   echo "Request new password: refused for teachers who must not get an account\n";
   foreach (array('ZZQF2.M' => 'Active, no email', 'ZZQF3.M' => 'Inactive', 'ZZQF4.M' => 'Deceased', 'ZZQF5.M' => 'Active, email not valid',
