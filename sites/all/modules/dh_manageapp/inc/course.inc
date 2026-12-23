@@ -689,6 +689,10 @@ function dh_manage_course_handler()
    	        ->validator( \DataTables\Editor\Validate::notEmpty( \DataTables\Editor\ValidateOptions::inst()
                 ->message( 'Please select a course Type' )
             ) )
+            // The list gives a whole number; anything else is not a course type.
+   	        ->validator( function ( $val, $data, $field, $host ) {
+                return ( $val === null || $val === '' || ctype_digit( (string) $val ) ) ? true : 'Please select a course Type';
+            } )
    	        ->validator( function ( $val, $data, $field, $host ) {
                 return ( $host['action'] === 'edit' ) ? _course_lc_boundary_check( $host['id'], $val ) : true;
             } ),
@@ -947,12 +951,31 @@ function dh_manage_course_handler()
         if ( isset($values['dh_course']) && is_array($values['dh_course']) && !isset($values['dh_course']['c_finalize_requested']) )
             $values['dh_course']['c_finalize_requested'] = '0';
     } )
-    // A page opened before c_finalize_mail existed does not post it. Say so in one clear form-level message
-    // instead of saving without the email choice.
-    ->validator( function ( $editor, $action, $data ) {
-        if ( $action !== 'create' && $action !== 'edit' )
+    // The page-level check (the Editor keeps only ONE, so every rule is here):
+    // - only create, edit and remove are accepted (remove is cancelled by preRemove; a read has no action). Any other
+    //   word would skip every field check and still be saved as an edit by the library;
+    // - an edit is saved by course id only, so every edited course must be an open course of this centre (the courses
+    //   the list shows): no other centre's course, no deleted or finalized course;
+    // - a page opened before c_finalize_mail existed does not post it. Say so in one clear form-level message
+    //   instead of saving without the email choice.
+    ->validator( function ( $editor, $action, $data ) use ( $centre_id ) {
+        if ( ! is_array( $data ) || ! isset( $data['action'] ) )
+            return null;
+        if ( ! is_string( $data['action'] ) || ! in_array( $data['action'], array( 'create', 'edit', 'remove' ), true ) )
+            return t('Unknown action.');
+        $action = $data['action'];
+        if ( $action === 'remove' )
             return null;
         $rows = ( isset($data['data']) && is_array($data['data']) ) ? $data['data'] : array();
+        if ( $action === 'edit' ) {
+            foreach ( array_keys( $rows ) as $key ) {
+                $id = str_replace( $editor->idPrefix(), '', (string) $key );
+                $open = ctype_digit( $id ) && db_query("select count(*) from dh_course where c_id = :id and c_center = :c and c_deleted = 0 and c_finalized = 0",
+                    array(':id' => (int) $id, ':c' => (int) $centre_id))->fetchField();
+                if ( ! $open )
+                    return t('You can only change open courses of this centre. Please reload the page.');
+            }
+        }
         foreach ( $rows as $row ) {
             if ( isset($row['dh_course']['c_finalize_mail']) )
                 return null;
@@ -1066,7 +1089,8 @@ function _course_set_default( &$editor, $id, &$values)
 	// replaced, so the operator never saw the date they typed was ignored).
 	if ($values['dh_course']['c_end'] == '')
 	{
-		$days = db_query("select td_val2 from dh_type_detail where td_id=".$values['dh_course']['c_course_type'])->fetchField() + 1;
+		// This runs before the field checks: the posted type goes to the query as a whole number only.
+		$days = db_query("select td_val2 from dh_type_detail where td_id = :t", array(':t' => (int) $values['dh_course']['c_course_type']))->fetchField() + 1;
 		//if ( in_array($values['dh_course']['c_course_type'], array(9,11,41) ) )             //array('2 Day Course', '3 Day Course', 'STP') ) )
 		if ($days < 10) // Less than 10 days is 1d, 2d, 3d, STP, for India it ends on same day. 
 			$days -= 1;
