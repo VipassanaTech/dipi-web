@@ -51,6 +51,18 @@ t_in_txn(function () {
   $r = ap_call(array('ZZQ71.M', 'Made-Up-Wrong-71'));
   t_eq(array($r['Success'], $r['Status'], $r['Message']), array(FALSE, 'FAIL', "Credentials don't match."), 'wrong password: refused as today');
 
+  echo "\nSwitched off, but a test login listed in dh_login_code_atapp_test_users gets the code (for the app team's tests)\n";
+  $tu = ap_make_at('ZZQ79', 'zzq79@example.com', 'Made-Up-Pass-79');
+  $conf['dh_login_code_atapp_test_users'] = array('ZZQ79.M');
+  $r = ap_call(array('ZZQ79.M', 'Made-Up-Pass-79', '', '', $phone));
+  t_eq($r['Status'], 'CODE_NEEDED', 'the listed test login: code needed');
+  $r = ap_call(array('ZZQ71.M', 'Made-Up-Pass-71', '', '', $phone));
+  t_eq($r['Status'], 'OK', 'everyone else: logged in as today');
+  $r = ap_call(array('ZZQ71.M', 'Made-Up-Pass-71'));
+  t_eq($r['Status'], 'OK', 'and old apps still work for everyone else');
+  $conf['dh_login_code_atapp_test_users'] = array();
+  ap_clear_mails();
+
   echo "\nSwitched on: a phone DIPI does not know gets a code by email\n";
   $conf['dh_login_code_atapp'] = 1;
   db_delete('flood')->condition('identifier', (string) $at->uid)->execute();

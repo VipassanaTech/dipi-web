@@ -3442,6 +3442,12 @@ function _attended_stats()
 
 /* AT app (check-cred and update-cred): at most 5 password tries in 6 hours for one login. Each try is counted before it is
    checked, so tries sent at the same moment are all counted; the right password clears the count. */
+function _dipi_api_atapp_code_on($uname)
+{
+    // Switch dh_login_code_atapp (default off) = everyone; dh_login_code_atapp_test_users = logins that get it before switch-on.
+    return variable_get('dh_login_code_atapp', 0) || in_array($uname, (array) variable_get('dh_login_code_atapp_test_users', array()), TRUE);
+}
+
 function _dipi_api_atapp_password_try($uid)
 {
     flood_register_event('dh_atapp_password_try', 21600, $uid);
@@ -3527,7 +3533,7 @@ function _check_cred($data)
 
         $uname = $tmp[0];
         $pwd = $tmp[1];
-        $atapp_code = variable_get('dh_login_code_atapp', 0);   // switch for the AT app login code (default off)
+        $atapp_code = _dipi_api_atapp_code_on($uname);
 
         if ($atapp_code && count($tmp) == 2)
         {
@@ -3706,7 +3712,7 @@ function _update_cred($data)
                 return $ret;
             }
             // With the AT app login code on, only a phone that passed the code may change the password.
-            if (variable_get('dh_login_code_atapp', 0) && !dh_login_code_atapp_phone_known($account->uid, $device_token))
+            if (_dipi_api_atapp_code_on($uname) && !dh_login_code_atapp_phone_known($account->uid, $device_token))
             {
                 $ret['Success'] = false;
                 $ret['Message'] = count($tmp) == 3 ? "Please update the AT Vipassana app to change your password."
