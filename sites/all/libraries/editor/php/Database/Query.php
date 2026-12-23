@@ -735,12 +735,13 @@ class Query {
 	{
 		$out = '';
 		
-		if ( $this->_limit ) {
-			$out .= ' LIMIT '.$this->_limit;
+		// DIPI: LIMIT / OFFSET are always whole numbers, never text.
+		if ( (int) $this->_limit > 0 ) {
+			$out .= ' LIMIT '.(int) $this->_limit;
 		}
 
-		if ( $this->_offset ) {
-			$out .= ' OFFSET '.$this->_offset;
+		if ( (int) $this->_offset > 0 ) {
+			$out .= ' OFFSET '.(int) $this->_offset;
 		}
 
 		return $out;

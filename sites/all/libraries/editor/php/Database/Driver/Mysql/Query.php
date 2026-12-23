@@ -53,6 +53,8 @@ class DriverMysqlQuery extends Query {
 
 		try {
 			$pdoAttr[ PDO::ATTR_ERRMODE ] = PDO::ERRMODE_EXCEPTION;
+			// DIPI: one statement per call, like Drupal's own connection.
+			$pdoAttr[ PDO::MYSQL_ATTR_MULTI_STATEMENTS ] = false;
 
 			$pdo = @new PDO(
 				"mysql:host={$host};{$port}dbname={$db}".self::dsnPostfix( $dsn ),

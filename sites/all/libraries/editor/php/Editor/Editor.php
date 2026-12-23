@@ -1537,10 +1537,14 @@ class Editor extends Ext {
 	 */
 	private function _ssp_limit ( $query, $http )
 	{
-		if ( $http['length'] != -1 ) { // -1 is 'show all' in DataTables
+		// DIPI: start / length come from the browser. Only whole numbers may reach the query.
+		$start  = isset( $http['start'] ) ? max( 0, (int) $http['start'] ) : 0;
+		$length = isset( $http['length'] ) ? (int) $http['length'] : -1;
+
+		if ( $length > 0 ) { // -1 is 'show all' in DataTables
 			$query
-				->offset( $http['start'] )
-				->limit( $http['length'] );
+				->offset( $start )
+				->limit( $length );
 		}
 	}
 
