@@ -32,7 +32,7 @@ t_in_txn(function () use ($seal, $logs, $has) {
 	t_eq($r['Success'], FALSE, 'Active AT with a wrong password: refused');
 	$r = _check_cred($seal('no-separator-Secret-Typed-3'));
 	t_eq($r['Success'], FALSE, 'bad format: refused');
-	$r = _check_cred($seal('A|||B|||Secret-Typed-4'));
+	$r = _check_cred($seal('A|||B|||C|||D|||E|||Secret-Typed-4'));
 	t_eq($r['Success'], FALSE, 'too many parts: refused');
 
 	$rows = $logs($from);

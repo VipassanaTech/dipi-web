@@ -16,10 +16,13 @@
  * new-password page.
  * Email can be slow, and people log in again or press "Send a new code" before it comes: the code from any of the
  * last 3 emails of the last 15 minutes works (keyed hashes in dh_login_code_sent; all removed once one is used).
+ * AT Vipassana app (dh_login_code_atapp(), called by dipi_api check-cred; switch dh_login_code_atapp, default 0 = off): a phone
+ * DIPI does not know gets the same emailed code; the right code hands the app a device token for that phone (kept in
+ * dh_login_device like a browser, shown on Known devices). Same code table and limits as the website.
  *
  * Settings (Drupal variables): dh_login_code_enabled (default 0 = off), dh_login_code_exempt_roles,
- * dh_login_code_exempt_ips, dh_login_code_minutes (15), dh_login_code_trust_days (0 = no end date).
- * Tables: deploy/2026-12-23-login-code-schema.sql, deploy/2026-12-23-login-code-sent-schema.sql. Test: tests/test-login-code.php.
+ * dh_login_code_exempt_ips, dh_login_code_minutes (15), dh_login_code_trust_days (0 = no end date), dh_login_code_atapp (0).
+ * Tables: deploy/2026-12-23-login-code-schema.sql, deploy/2026-12-23-login-code-sent-schema.sql. Tests: tests/test-login-code.php, tests/test-atapp-login-code.php.
  */
 
 define('DH_LC_COOKIE', 'DIPIDEV');
@@ -28,6 +31,7 @@ define('DH_LC_SENDS_PER_HOUR', 10);    // codes emailed per account per hour
 define('DH_LC_VALID_CODES', 3);        // how many of the newest codes (of the last 15 minutes) work
 define('DH_LC_TRIES_PER_HOUR', 10);    // codes typed per account per hour, across logins (counted before checking)
 define('DH_LC_TRIES_PER_DAY', 20);     // codes typed per account per 24 hours
+define('DH_LC_APP_AGENT', 'AT Vipassana app - ');   // start of ld_agent for a phone remembered by the AT app
 
 function dh_login_code_enabled()
 {
@@ -88,34 +92,50 @@ function dh_login_code_on_login($account, $path)
 }
 
 /* Email a new code and make this session wait for it. Returns 'sent', 'mailfail', 'nomail' or 'throttled'. */
-function dh_login_code_start($account)
+/* Email a new code to the account, if allowed (website and AT app). $about = what the email says about the login (ip/device, or
+   app + device). Returns status (sent | nomail | throttled | mailfail), hash and expires. */
+function _dh_login_code_send($account, $about)
 {
 	$uid = (int) $account->uid;
 	$minutes = (int) variable_get('dh_login_code_minutes', 15);
-	$old = isset($_SESSION['dh_login_code']) ? $_SESSION['dh_login_code'] : NULL;
-	$same = $old && (int) $old['uid'] === $uid;
-	$p = array('uid' => $uid, 'status' => 'sent', 'hash' => '', 'expires' => 0, 'tries' => 0, 'sent' => 0,
-		'return' => $same ? $old['return'] : '', 'return_query' => $same ? $old['return_query'] : array());
-
+	$r = array('status' => 'sent', 'hash' => '', 'expires' => 0);
 	if (empty($account->mail) || !valid_email_address($account->mail))
-		$p['status'] = 'nomail';
+		$r['status'] = 'nomail';
 	elseif (!flood_is_allowed('dh_login_code_send', DH_LC_SENDS_PER_HOUR, 3600, $uid))
-		$p['status'] = 'throttled';
+		$r['status'] = 'throttled';
 	else
 	{
 		$code = sprintf('%06d', random_int(0, 999999));
 		flood_register_event('dh_login_code_send', 3600, $uid);
 		$message = drupal_mail('dh_manageapp', 'login_code', $account->mail, user_preferred_language($account),
-			array('account' => $account, 'code' => $code, 'minutes' => $minutes, 'ip' => ip_address(),
-				'device' => dh_login_code_device_name(isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '')));
-		$p['hash'] = _dh_login_code_hash($uid, $code);
-		$p['expires'] = REQUEST_TIME + $minutes * 60;
-		$p['sent'] = REQUEST_TIME;
+			$about + array('account' => $account, 'code' => $code, 'minutes' => $minutes));
+		$r['hash'] = _dh_login_code_hash($uid, $code);
+		$r['expires'] = REQUEST_TIME + $minutes * 60;
 		db_delete('dh_login_code_sent')->condition('lcs_expires', REQUEST_TIME, '<')->execute();
-		db_insert('dh_login_code_sent')->fields(array('lcs_uid' => $uid, 'lcs_hash' => $p['hash'], 'lcs_expires' => $p['expires']))->execute();
-		$p['stored'] = TRUE;
+		db_insert('dh_login_code_sent')->fields(array('lcs_uid' => $uid, 'lcs_hash' => $r['hash'], 'lcs_expires' => $r['expires']))->execute();
 		if (empty($message['result']))
-			$p['status'] = 'mailfail';
+			$r['status'] = 'mailfail';
+	}
+	return $r;
+}
+
+function dh_login_code_start($account)
+{
+	$uid = (int) $account->uid;
+	$old = isset($_SESSION['dh_login_code']) ? $_SESSION['dh_login_code'] : NULL;
+	$same = $old && (int) $old['uid'] === $uid;
+	$p = array('uid' => $uid, 'status' => 'sent', 'hash' => '', 'expires' => 0, 'tries' => 0, 'sent' => 0,
+		'return' => $same ? $old['return'] : '', 'return_query' => $same ? $old['return_query'] : array());
+
+	$s = _dh_login_code_send($account, array('ip' => ip_address(),
+		'device' => dh_login_code_device_name(isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '')));
+	$p['status'] = $s['status'];
+	if ($s['hash'] !== '')
+	{
+		$p['hash'] = $s['hash'];
+		$p['expires'] = $s['expires'];
+		$p['sent'] = REQUEST_TIME;
+		$p['stored'] = TRUE;
 	}
 	$_SESSION['dh_login_code'] = $p;
 	watchdog('login code', 'Login code @status for user @uid.', array('@status' => $p['status'], '@uid' => $uid),
@@ -141,6 +161,27 @@ function dh_login_code_pending()
 }
 
 /* Check a typed code. Returns 'ok', 'wrong', 'expired', 'locked' or 'none'. */
+/* Check a typed code against the account's valid code hashes (website and AT app): ok | wrong | too_many. */
+function dh_login_code_verify($uid, $input, $hashes)
+{
+	// Count the try BEFORE checking it: first add it, then count. Requests sent at the same moment share one old
+	// session, so the session's own count cannot stop them; the shared count can (each request counts its own row
+	// and every row added before it), so no more than the limits are ever checked.
+	flood_register_event('dh_login_code_try', 86400, $uid);
+	if (!flood_is_allowed('dh_login_code_try', DH_LC_TRIES_PER_HOUR + 1, 3600, $uid)
+		|| !flood_is_allowed('dh_login_code_try', DH_LC_TRIES_PER_DAY + 1, 86400, $uid))
+		return 'too_many';
+	$try = _dh_login_code_hash($uid, preg_replace('/\D/', '', (string) $input));
+	foreach ($hashes as $h)
+		if (hash_equals($h, $try))
+		{
+			dh_login_code_forget($uid);   // a code works once: the other emails' codes stop working too
+			flood_clear_event('dh_login_code_try', $uid);
+			return 'ok';
+		}
+	return 'wrong';
+}
+
 function dh_login_code_check($input)
 {
 	$p = dh_login_code_pending();
@@ -153,21 +194,11 @@ function dh_login_code_check($input)
 		$hashes[] = $p['hash'];   // a code sent before codes were stored (kept in its session only)
 	if (!$hashes)
 		return $p['hash'] !== '' ? 'expired' : 'none';
-	// Count the try BEFORE checking it: first add it, then count. Requests sent at the same moment share one old
-	// session, so the session's own count cannot stop them; the shared count can (each request counts its own row
-	// and every row added before it), so no more than the limits are ever checked.
-	flood_register_event('dh_login_code_try', 86400, $p['uid']);
-	if (!flood_is_allowed('dh_login_code_try', DH_LC_TRIES_PER_HOUR + 1, 3600, $p['uid'])
-		|| !flood_is_allowed('dh_login_code_try', DH_LC_TRIES_PER_DAY + 1, 86400, $p['uid']))
+	$r = dh_login_code_verify($p['uid'], $input, $hashes);
+	if ($r == 'too_many')
 		return _dh_login_code_lock($p['uid']);
-	$try = _dh_login_code_hash($p['uid'], preg_replace('/\D/', '', (string) $input));
-	foreach ($hashes as $h)
-		if (hash_equals($h, $try))
-		{
-			dh_login_code_forget($p['uid']);   // a code works once: the other emails' codes stop working too
-			flood_clear_event('dh_login_code_try', $p['uid']);
-			return 'ok';
-		}
+	if ($r == 'ok')
+		return 'ok';
 	$_SESSION['dh_login_code']['tries'] = ++$p['tries'];
 	if ($p['tries'] >= DH_LC_MAX_TRIES)
 		return _dh_login_code_lock($p['uid']);
@@ -269,7 +300,9 @@ function dh_login_code_device_token()
 	return preg_match('/^[A-Za-z0-9_-]{32,128}$/', $t) ? $t : '';
 }
 
-function dh_login_code_trusted($uid, $token)
+/* Is this device token remembered for this person? Marks it used. $ip = network address to show ('' for the AT app, whose
+   calls come from the app's server). */
+function _dh_login_code_known_device($uid, $token, $ip)
 {
 	if ($token === '')
 		return FALSE;
@@ -278,7 +311,13 @@ function dh_login_code_trusted($uid, $token)
 		array(':u' => (int) $uid, ':h' => hash('sha256', $token), ':now' => REQUEST_TIME))->fetchField();
 	if (!$id)
 		return FALSE;
-	db_update('dh_login_device')->fields(array('ld_last_used' => REQUEST_TIME, 'ld_ip' => substr(ip_address(), 0, 45)))->condition('ld_id', $id)->execute();
+	db_update('dh_login_device')->fields(array('ld_last_used' => REQUEST_TIME, 'ld_ip' => substr($ip, 0, 45)))->condition('ld_id', $id)->execute();
+	return TRUE;
+}
+function dh_login_code_trusted($uid, $token)
+{
+	if (!_dh_login_code_known_device($uid, $token, ip_address()))
+		return FALSE;
 	// Browsers keep a cookie for 400 days at most: renew it at every login, so a device in use stays known.
 	_dh_login_code_set_cookie($token);
 	return TRUE;
@@ -287,10 +326,15 @@ function dh_login_code_trusted($uid, $token)
 /* Remember this browser for this person. One cookie per browser; a colleague on the same browser gets their own row. */
 function dh_login_code_trust($uid)
 {
-	$uid = (int) $uid;
 	$token = dh_login_code_device_token();
 	if ($token === '')
 		$token = drupal_random_key(32);
+	_dh_login_code_remember($uid, $token, isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '', ip_address());
+	_dh_login_code_set_cookie($token);
+}
+function _dh_login_code_remember($uid, $token, $agent, $ip)
+{
+	$uid = (int) $uid;
 	$hash = hash('sha256', $token);
 	$expired = db_and()->condition('ld_expires', 0, '>')->condition('ld_expires', REQUEST_TIME, '<');
 	db_delete('dh_login_device')
@@ -304,10 +348,9 @@ function dh_login_code_trust($uid)
 		'ld_created' => REQUEST_TIME,
 		'ld_last_used' => REQUEST_TIME,
 		'ld_expires' => $days > 0 ? REQUEST_TIME + $days * 86400 : 0,
-		'ld_ip' => substr(ip_address(), 0, 45),
-		'ld_agent' => substr(isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '', 0, 255),
+		'ld_ip' => substr($ip, 0, 45),
+		'ld_agent' => substr($agent, 0, 255),
 	))->execute();
-	_dh_login_code_set_cookie($token);
 }
 
 function _dh_login_code_set_cookie($token)
@@ -342,6 +385,8 @@ function dh_login_code_devices($uid)
 function dh_login_code_device_name($agent)
 {
 	$agent = (string) $agent;
+	if (strpos($agent, DH_LC_APP_AGENT) === 0)
+		return $agent;   // an AT app phone: its cleaned name (see dh_login_code_atapp)
 	$browser = 'Unknown browser';
 	foreach (array('Edg/' => 'Edge', 'EdgA/' => 'Edge', 'EdgiOS/' => 'Edge', 'OPR/' => 'Opera', 'SamsungBrowser/' => 'Samsung Internet',
 		'UCBrowser/' => 'UC Browser', 'Firefox/' => 'Firefox', 'FxiOS/' => 'Firefox', 'CriOS/' => 'Chrome', 'Chrome/' => 'Chrome',
@@ -525,9 +570,20 @@ function dh_login_code_mail(&$message, $params)
 	$device = isset($params['device']) && $params['device'] !== '' ? $params['device'] : 'a computer or phone';
 	if ($device === 'Unknown browser')
 		$device = 'an unknown browser';
-	$message['body'][] = 'Someone tried to log in to DIPI as "' . $account->name . '" with your password, from ' . $device
-		. ' (network address ' . $params['ip'] . ') on ' . format_date(REQUEST_TIME, 'custom', 'j M Y, H:i') . '.';
-	$message['body'][] = 'Is this you? Then type the code on the DIPI page.';
+	$when = format_date(REQUEST_TIME, 'custom', 'j M Y, H:i');
+	if (!empty($params['app']))
+	{
+		// The app's calls come from the app's server, so its network address says nothing about the phone.
+		$message['body'][] = 'Someone tried to log in as "' . $account->name . '" with your DIPI password, from the AT Vipassana app'
+			. ($params['device'] !== '' ? ' (' . $params['device'] . ')' : '') . ' on ' . $when . '.';
+		$message['body'][] = 'Is this you? Then type the code in the AT Vipassana app.';
+	}
+	else
+	{
+		$message['body'][] = 'Someone tried to log in to DIPI as "' . $account->name . '" with your password, from ' . $device
+			. ' (network address ' . $params['ip'] . ') on ' . $when . '.';
+		$message['body'][] = 'Is this you? Then type the code on the DIPI page.';
+	}
 	$message['body'][] = 'If this was not you, someone else has your DIPI password. Do not give this code to anyone, and change your'
 		. ' password now to a strong one that you do not use anywhere else (in DIPI: User account → Edit).';
 	$message['body'][] = 'DIPI never asks for this code by phone, WhatsApp or email.';
@@ -667,4 +723,98 @@ function _dh_login_code_logout($message)
 	$user = drupal_anonymous_user();
 	drupal_set_message($message, 'error');
 	drupal_goto('user/login');
+}
+
+/* ---------- AT Vipassana app (dipi_api check-cred / update-cred) ---------- */
+
+/* Called by check-cred only after the right password, when dh_login_code_atapp is on. A phone DIPI does not know needs a code
+   emailed to the DIPI login's email; the right code remembers the phone and hands the app a long random device token (DIPI keeps
+   only its sha256). $code = code typed ('' = none: send one), $token = the phone's device token ('' = none), $device = phone
+   name from the app. Returns Status + Message (+ MaskedEmail, + DeviceToken once the right code is typed). Status OK = log in. */
+function dh_login_code_atapp($account, $code, $token, $device)
+{
+	$uid = (int) $account->uid;
+	if (dh_login_code_atapp_phone_known($uid, $token))
+		return array('Status' => 'OK', 'Message' => 'Crednetials match');   // (spelling kept: old apps may compare it)
+	$device = dh_login_code_app_device_name($device);
+	$masked = dh_login_code_mask_email($account->mail);
+	$box = 'Please type it here. The email can take 1-2 minutes; please check the Spam folder too. If you got more than one email, the code from any of the last 3 emails works.';
+
+	if (trim((string) $code) !== '')
+	{
+		$hashes = dh_login_code_valid_hashes($uid);
+		if (!$hashes)
+			return array('Status' => 'CODE_EXPIRED', 'Message' => 'This code is too old or was already used. Please ask for a new code.');
+		$r = dh_login_code_verify($uid, $code, $hashes);
+		if ($r == 'too_many')
+		{
+			watchdog('login code', 'Too many wrong login codes for user @uid (AT app).', array('@uid' => $uid), WATCHDOG_WARNING);
+			return array('Status' => 'TOO_MANY', 'Message' => 'Too many wrong codes. Please try again after an hour.');
+		}
+		if ($r != 'ok')
+			return array('Status' => 'WRONG_CODE', 'Message' => 'This code is not right. Please check the latest email from DIPI and try again.', 'MaskedEmail' => $masked);
+		$new = drupal_random_key(32);   // always a new token: a token sent with the code is never taken over
+		_dh_login_code_remember($uid, $new, DH_LC_APP_AGENT . ($device !== '' ? $device : 'unknown phone'), '');
+		watchdog('login code', 'AT app login confirmed for user @uid.', array('@uid' => $uid));
+		return array('Status' => 'OK', 'Message' => 'Crednetials match', 'DeviceToken' => $new);
+	}
+
+	if (empty($account->mail) || !valid_email_address($account->mail))
+	{
+		watchdog('login code', 'AT app login code @status for user @uid.', array('@status' => 'nomail', '@uid' => $uid), WATCHDOG_WARNING);
+		return array('Status' => 'NO_EMAIL', 'Message' => 'Your DIPI login has no email address, so DIPI cannot send a login code. Please ask the DIPI team to add your email address.');
+	}
+	// At most one email a minute: the app may call again before the first email comes.
+	$minutes = (int) variable_get('dh_login_code_minutes', 15);
+	$last = (int) db_query("select max(lcs_expires) from dh_login_code_sent where lcs_uid = :u", array(':u' => $uid))->fetchField();
+	if ($last && $last - $minutes * 60 > REQUEST_TIME - 60)
+		return array('Status' => 'CODE_NEEDED', 'Message' => 'DIPI sent a login code to ' . $masked . '. ' . $box, 'MaskedEmail' => $masked);
+	$s = _dh_login_code_send($account, array('app' => TRUE, 'device' => $device));
+	watchdog('login code', 'AT app login code @status for user @uid.', array('@status' => $s['status'], '@uid' => $uid),
+		$s['status'] == 'sent' ? WATCHDOG_INFO : WATCHDOG_WARNING);
+	if ($s['status'] == 'sent')
+		return array('Status' => 'CODE_NEEDED', 'Message' => 'DIPI sent a login code to ' . $masked . '. ' . $box, 'MaskedEmail' => $masked);
+	if ($s['status'] == 'throttled')
+		return dh_login_code_valid_hashes($uid)
+			? array('Status' => 'CODE_NEEDED', 'MaskedEmail' => $masked, 'Message' => 'Many login codes were sent for this login in the last hour, so DIPI did not send a new one. Please type the code from one of the emails sent to ' . $masked . ' in the last 15 minutes.')
+			: array('Status' => 'TOO_MANY', 'Message' => 'Too many login codes were sent for this login in the last hour. Please try again after an hour.');
+	return array('Status' => 'FAIL', 'Message' => 'DIPI could not send the login code email. Please try again in a few minutes.');
+}
+
+/* Is this the device token of a phone remembered for this person? (Marks it used.) */
+function dh_login_code_atapp_phone_known($uid, $token)
+{
+	$token = (string) $token;
+	return preg_match('/^[A-Za-z0-9_-]{32,128}$/', $token) && _dh_login_code_known_device($uid, $token, '');
+}
+
+/* Password changed in the AT app: codes emailed for the old password stop working, and every other computer and phone needs a
+   new code. $token = this phone's device token ('' = none: remove all). */
+function dh_login_code_atapp_password_changed($uid, $token)
+{
+	dh_login_code_forget($uid);
+	$keep = preg_match('/^[A-Za-z0-9_-]{32,128}$/', (string) $token) ? hash('sha256', $token) : '';
+	$n = dh_login_code_device_remove_others($uid, $keep);
+	if ($n)
+		watchdog('login code', 'Password changed in the AT app for user @uid: @n other remembered device(s) removed.', array('@uid' => $uid, '@n' => $n));
+}
+
+/* The phone name the app sends, made safe to show and email: letters, digits and simple signs only, at most 60 characters. */
+function dh_login_code_app_device_name($name)
+{
+	$name = (string) preg_replace('/[^\p{L}\p{N} .,()\/_+\-]+/u', ' ', (string) $name);
+	return trim(drupal_substr(trim(preg_replace('/\s+/', ' ', $name)), 0, 60));
+}
+
+/* zzq71@example.com -> z****@e******.com : enough for the person to know which email to look in. */
+function dh_login_code_mask_email($mail)
+{
+	$mail = (string) $mail;
+	$at = strrpos($mail, '@');
+	if (!$at)
+		return '';
+	$domain = substr($mail, $at + 1);
+	$dot = strpos($domain, '.');
+	$mask = function ($s) { return $s === '' ? '' : drupal_substr($s, 0, 1) . str_repeat('*', max(1, drupal_strlen($s) - 1)); };
+	return $mask(substr($mail, 0, $at)) . '@' . $mask($dot === FALSE ? $domain : substr($domain, 0, $dot)) . ($dot === FALSE ? '' : substr($domain, $dot));
 }
