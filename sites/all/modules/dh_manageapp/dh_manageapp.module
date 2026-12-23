@@ -1610,20 +1610,29 @@ function dh_manage_usermapping_handler()
                 	$q->or_where( 'uc_center',  $c);
     	    } );
         } );
-        // An edit (also the Delete button) is saved by row id only, so check every
-        // edited row is a mapping of one of this user's centres.
-        $editor->validator( function ( $editor, $action, $data ) use ( $centers_allowed ) {
-            if ( $action != 'edit' )
-                return '';
-            foreach ( array_keys( $data['data'] ) as $key ) {
-                $row = $editor->db()->select( 'dh_user_center', 'uc_center',
-                    array( 'uc_id' => str_replace( $editor->idPrefix(), '', $key ) ) )->fetch();
-                if ( ! $row || ! in_array( $row['uc_center'], $centers_allowed ) )
-                    return 'You can only change user access for your own centres.';
-            }
-            return '';
-        } );
    	}
+    // The page-level check, for everyone (the Editor keeps only ONE, so every rule is here):
+    // - only create, edit and remove are accepted (remove is cancelled by preRemove; a read has no action). Any other
+    //   word would skip every field check and still be saved as an edit by row id;
+    // - for users who are not administrators: an edit (also the Delete button) is saved by row id only, so check every
+    //   edited row is a mapping of one of this user's centres.
+    $editor->validator( function ( $editor, $action, $data ) use ( $is_admin, $centers_allowed ) {
+        if ( ! is_array( $data ) || ! isset( $data['action'] ) )
+            return '';
+        if ( ! is_string( $data['action'] ) || ! in_array( $data['action'], array( 'create', 'edit', 'remove' ), true ) )
+            return 'Unknown action.';
+        if ( $data['action'] !== 'edit' || $is_admin )
+            return '';
+        if ( ! isset( $data['data'] ) || ! is_array( $data['data'] ) )
+            return 'Unknown action.';
+        foreach ( array_keys( $data['data'] ) as $key ) {
+            $row = $editor->db()->select( 'dh_user_center', 'uc_center',
+                array( 'uc_id' => str_replace( $editor->idPrefix(), '', $key ) ) )->fetch();
+            if ( ! $row || ! in_array( $row['uc_center'], $centers_allowed ) )
+                return 'You can only change user access for your own centres.';
+        }
+        return '';
+    } );
     dh_centre_log_editor( $editor, 'dh_user_center', 'uc_id', 'uc_center', 'access',
         array( 'uc_user', 'uc_center' ), 'uc_deleted' );
 
