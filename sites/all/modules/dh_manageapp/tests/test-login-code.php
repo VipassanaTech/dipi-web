@@ -161,6 +161,41 @@ t_in_txn(function () {
   t_eq($res, array('wrong', 'wrong', 'wrong', 'wrong', 'locked'), 'four wrong, the fifth locks');
   t_eq(dh_login_code_check($code2), 'locked', 'after that even the right code does not work');
 
+  echo "\nGuesses sent at the same moment are each counted before they are checked\n";
+  $g = lc_make_user('zzq-lc-burst@example.com');
+  $user = $g;
+  $_SESSION = array();
+  dh_login_code_on_login($g, 'user/login');
+  $gc = lc_code(lc_last_mail());
+  $snap = $_SESSION;   // requests sent at the same moment all start from this same session
+  $res = array();
+  for ($i = 1; $i <= 10; $i++) { $_SESSION = $snap; $res[] = dh_login_code_check(sprintf('%06d', ((int) $gc + $i) % 1000000)); }
+  t_eq(array_count_values($res), array('wrong' => 10), 'ten wrong guesses at once: each one is checked and counted');
+  $_SESSION = $snap;
+  t_eq(dh_login_code_check($gc), 'locked', 'the eleventh try in the hour is refused without being checked, even the right code');
+  t_eq((int) db_query("select count(*) from flood where event = 'dh_login_code_try' and identifier = :u", array(':u' => (string) $g->uid))->fetchField(), 11,
+    'every try is counted before it is checked');
+
+  echo "\nNo more than 20 tries a day for one account\n";
+  $dd = lc_make_user('zzq-lc-day@example.com');
+  $user = $dd;
+  for ($i = 0; $i < 20; $i++)
+    db_insert('flood')->fields(array('event' => 'dh_login_code_try', 'identifier' => (string) $dd->uid, 'timestamp' => REQUEST_TIME - 7200, 'expiration' => REQUEST_TIME + 79200))->execute();
+  $_SESSION = array();
+  dh_login_code_on_login($dd, 'user/login');
+  t_eq(dh_login_code_check(lc_code(lc_last_mail())), 'locked', '20 tries earlier today: even the right code is refused');
+
+  $h = lc_make_user('zzq-lc-clear@example.com');
+  $user = $h;
+  $_SESSION = array();
+  dh_login_code_on_login($h, 'user/login');
+  $hc = lc_code(lc_last_mail());
+  dh_login_code_check(sprintf('%06d', ((int) $hc + 1) % 1000000));
+  t_eq(dh_login_code_check($hc), 'ok', 'after one wrong try the right code works');
+  t_eq((int) db_query("select count(*) from flood where event = 'dh_login_code_try' and identifier = :u", array(':u' => (string) $h->uid))->fetchField(), 0,
+    'and the right code clears the count of tries');
+  $user = $a;
+
   echo "\nAn old code does not work\n";
   $_SESSION = array();
   dh_login_code_on_login($a, 'user/login');

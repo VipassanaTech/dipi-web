@@ -26,7 +26,8 @@ define('DH_LC_COOKIE', 'DIPIDEV');
 define('DH_LC_MAX_TRIES', 5);          // wrong codes for one emailed code, then the login ends
 define('DH_LC_SENDS_PER_HOUR', 10);    // codes emailed per account per hour
 define('DH_LC_VALID_CODES', 3);        // how many of the newest codes (of the last 15 minutes) work
-define('DH_LC_WRONG_PER_HOUR', 10);    // wrong codes per account per hour, across logins
+define('DH_LC_TRIES_PER_HOUR', 10);    // codes typed per account per hour, across logins (counted before checking)
+define('DH_LC_TRIES_PER_DAY', 20);     // codes typed per account per 24 hours
 
 function dh_login_code_enabled()
 {
@@ -152,23 +153,32 @@ function dh_login_code_check($input)
 		$hashes[] = $p['hash'];   // a code sent before codes were stored (kept in its session only)
 	if (!$hashes)
 		return $p['hash'] !== '' ? 'expired' : 'none';
+	// Count the try BEFORE checking it: first add it, then count. Requests sent at the same moment share one old
+	// session, so the session's own count cannot stop them; the shared count can (each request counts its own row
+	// and every row added before it), so no more than the limits are ever checked.
+	flood_register_event('dh_login_code_try', 86400, $p['uid']);
+	if (!flood_is_allowed('dh_login_code_try', DH_LC_TRIES_PER_HOUR + 1, 3600, $p['uid'])
+		|| !flood_is_allowed('dh_login_code_try', DH_LC_TRIES_PER_DAY + 1, 86400, $p['uid']))
+		return _dh_login_code_lock($p['uid']);
 	$try = _dh_login_code_hash($p['uid'], preg_replace('/\D/', '', (string) $input));
 	foreach ($hashes as $h)
 		if (hash_equals($h, $try))
 		{
 			dh_login_code_forget($p['uid']);   // a code works once: the other emails' codes stop working too
+			flood_clear_event('dh_login_code_try', $p['uid']);
 			return 'ok';
 		}
-
 	$_SESSION['dh_login_code']['tries'] = ++$p['tries'];
-	flood_register_event('dh_login_code_wrong', 3600, $p['uid']);
-	if ($p['tries'] >= DH_LC_MAX_TRIES || !flood_is_allowed('dh_login_code_wrong', DH_LC_WRONG_PER_HOUR, 3600, $p['uid']))
-	{
-		$_SESSION['dh_login_code']['status'] = 'locked';
-		watchdog('login code', 'Too many wrong login codes for user @uid.', array('@uid' => $p['uid']), WATCHDOG_WARNING);
-		return 'locked';
-	}
+	if ($p['tries'] >= DH_LC_MAX_TRIES)
+		return _dh_login_code_lock($p['uid']);
 	return 'wrong';
+}
+
+function _dh_login_code_lock($uid)
+{
+	$_SESSION['dh_login_code']['status'] = 'locked';
+	watchdog('login code', 'Too many wrong login codes for user @uid.', array('@uid' => $uid), WATCHDOG_WARNING);
+	return 'locked';
 }
 
 /* Keyed hashes of the newest codes emailed to this account that still work (at most DH_LC_VALID_CODES). */
