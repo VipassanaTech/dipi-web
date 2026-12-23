@@ -3446,7 +3446,11 @@ function _attended_stats()
 function _dipi_api_atapp_code_on($uname)
 {
     // Switch dh_login_code_atapp (default off) = everyone; dh_login_code_atapp_test_users = logins that get it before switch-on.
-    return variable_get('dh_login_code_atapp', 0) || in_array($uname, (array) variable_get('dh_login_code_atapp_test_users', array()), TRUE);
+    // Login names are compared without regard to capital or small letters, as everywhere else in DIPI.
+    if (variable_get('dh_login_code_atapp', 0))
+        return TRUE;
+    $list = array_map('drupal_strtolower', array_map('strval', (array) variable_get('dh_login_code_atapp_test_users', array())));
+    return in_array(drupal_strtolower((string) $uname), $list, TRUE);
 }
 
 function _dipi_api_atapp_try_key($uname, $token)

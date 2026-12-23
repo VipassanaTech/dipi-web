@@ -66,6 +66,11 @@ t_in_txn(function () {
   $conf['dh_login_code_atapp_test_users'] = array('ZZQ79.M');
   $r = ap_call(array('ZZQ79.M', 'Made-Up-Pass-79', '', '', $phone));
   t_eq($r['Status'], 'CODE_NEEDED', 'the listed test login: code needed');
+  $r = ap_call(array('zzq79.m', 'Made-Up-Pass-79', '', '', $phone));
+  t_eq($r['Status'], 'CODE_NEEDED', 'also when the login name is typed in small letters');
+  $conf['dh_login_code_atapp_test_users'] = array('zzq79.m');
+  $r = ap_call(array('ZZQ79.M', 'Made-Up-Pass-79', '', '', $phone));
+  t_eq($r['Status'], 'CODE_NEEDED', 'and when the list has it in small letters');
   $r = ap_call(array('ZZQ71.M', 'Made-Up-Pass-71', '', '', $phone));
   t_eq($r['Status'], 'OK', 'everyone else: logged in as today');
   $r = ap_call(array('ZZQ71.M', 'Made-Up-Pass-71'));
@@ -131,6 +136,16 @@ t_in_txn(function () {
   $other = ap_make_at('ZZQ72', 'zzq72@example.com', 'Made-Up-Pass-72');
   $r = ap_call(array('ZZQ72.M', 'Made-Up-Pass-72', '', $token, $phone));
   t_eq($r['Status'], 'CODE_NEEDED', "another AT cannot use this AT's device token");
+
+  echo "\nCapital or small letters in the login name do not matter\n";
+  $r = ap_call(array('zzq71.m', 'Made-Up-Pass-71', '', $token, $phone));
+  t_eq($r['Status'], 'OK', 'the remembered phone logs in with the name in small letters');
+  $r = ap_call(array('Zzq71.M', 'Made-Up-Pass-71', '', $token, $phone));
+  t_eq($r['Status'], 'OK', 'and in mixed letters');
+  $cs = ap_make_at('ZZQ84', 'zzq84@example.com', 'Made-Up-Pass-84');
+  foreach (array('zzq84.m', 'ZZQ84.M', 'Zzq84.m', 'zZQ84.M', 'zzq84.M') as $i => $n) ap_call(array($n, 'Wrong-' . $i, '', '', $phone));
+  $r = ap_call(array('ZZQ84.M', 'Made-Up-Pass-84', '', '', $phone));
+  t_eq($r['Status'], 'TOO_MANY', 'wrong passwords count for the same login whatever the letters');
 
   echo "\nPhones and browsers are kept apart\n";
   t_ok(!dh_login_code_trusted($at->uid, $token), "the phone's device token does not work as the website's browser cookie");
