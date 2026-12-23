@@ -3440,18 +3440,32 @@ function _attended_stats()
 
 
 
-/* AT app (check-cred and update-cred): at most 5 password tries in 6 hours for one login. Each try is counted before it is
-   checked, so tries sent at the same moment are all counted; the right password clears the count. */
+/* AT app (check-cred and update-cred): at most 5 password tries in 6 hours. Counted per login name, also for names that do not
+   exist (so the answer never shows which names are real); a phone remembered by the login code has a count of its own, so
+   wrong passwords typed elsewhere cannot lock the AT out of their own phone. */
 function _dipi_api_atapp_code_on($uname)
 {
     // Switch dh_login_code_atapp (default off) = everyone; dh_login_code_atapp_test_users = logins that get it before switch-on.
     return variable_get('dh_login_code_atapp', 0) || in_array($uname, (array) variable_get('dh_login_code_atapp_test_users', array()), TRUE);
 }
 
-function _dipi_api_atapp_password_try($uid)
+function _dipi_api_atapp_try_key($uname, $token)
 {
-    flood_register_event('dh_atapp_password_try', 21600, $uid);
-    return flood_is_allowed('dh_atapp_password_try', 5 + 1, 21600, $uid);
+    $key = 'atapp:' . drupal_strtolower(substr($uname, 0, 100));
+    $uid = (int) db_query("select uid from users where name = :name", array(':name' => $uname))->fetchField();
+    if ($uid && dh_login_code_atapp_phone_seen($uid, $token))
+        $key .= ':' . substr(hash('sha256', $token), 0, 16);
+    return $key;
+}
+
+function _dipi_api_atapp_password_try($key)
+{
+    // Already locked: refuse without counting, so the lock ends 6 hours after the 5th wrong try.
+    if (!flood_is_allowed('dh_atapp_password_try', 5, 21600, $key))
+        return FALSE;
+    // Count before checking, so tries sent at the same moment are all counted.
+    flood_register_event('dh_atapp_password_try', 21600, $key);
+    return flood_is_allowed('dh_atapp_password_try', 5 + 1, 21600, $key);
 }
 
 /* AT app strings: the last $tail parts (login code, device token, phone name) never hold "|||", so they are taken from the
@@ -3545,6 +3559,16 @@ function _check_cred($data)
             return $ret;
         }
 
+        $try_key = _dipi_api_atapp_try_key($uname, count($tmp) == 5 ? $tmp[3] : '');
+        if (!_dipi_api_atapp_password_try($try_key))
+        {
+            $ret['Success'] = false;
+            $ret['Status'] = 'TOO_MANY';
+            $ret['Message'] = "Too many wrong passwords. Please try again after 6 hours.";
+	    watchdog('atapp cred', 'AT app login refused for @user: too many password tries', array('@user' => $uname), WATCHDOG_WARNING);
+            return $ret;
+        }
+
         $q = "select t_id from dh_teacher where CONCAT(t_code,'.',t_gender)=:name and t_status='Active' limit 1";
         $t_id = db_query($q, array(':name' => $uname))->fetchField();
 
@@ -3569,15 +3593,6 @@ function _check_cred($data)
             return $ret;
         }
 
-        if (!_dipi_api_atapp_password_try($account->uid))
-        {
-            $ret['Success'] = false;
-            $ret['Status'] = 'TOO_MANY';
-            $ret['Message'] = "Too many wrong passwords. Please try again after 6 hours.";
-	    watchdog('atapp cred', 'AT app login refused for @user: too many password tries', array('@user' => $uname), WATCHDOG_WARNING);
-            return $ret;
-        }
-
         $hash_new = _password_crypt('sha512', $pwd, $account->pass);
 
         if ($account->pass !== $hash_new)
@@ -3587,7 +3602,7 @@ function _check_cred($data)
 	    watchdog('atapp cred', 'AT app login refused for @user: wrong password', array('@user' => $uname));
             return $ret;
         }
-        flood_clear_event('dh_atapp_password_try', $account->uid);
+        flood_clear_event('dh_atapp_password_try', $try_key);
 
         if (!$account->status)
         {
@@ -3668,6 +3683,13 @@ function _update_cred($data)
         $pwd_old = $tmp[1];
         $pwd_new = $tmp[2];
         $device_token = isset($tmp[3]) ? $tmp[3] : '';
+        $try_key = _dipi_api_atapp_try_key($uname, $device_token);
+        if (!_dipi_api_atapp_password_try($try_key))
+        {
+            $ret['Success'] = false;
+            $ret['Message'] = "Too many wrong passwords. Please try again after 6 hours.";
+            return $ret;
+        }
 
 
         $q = "select t_id from dh_teacher where CONCAT(t_code,'.',t_gender)=:name limit 1";
@@ -3693,18 +3715,11 @@ function _update_cred($data)
         return $ret;
         }
 
-        if (!_dipi_api_atapp_password_try($account->uid))
-        {
-            $ret['Success'] = false;
-            $ret['Message'] = "Too many wrong passwords. Please try again after 6 hours.";
-            return $ret;
-        }
-
         $hash_new = _password_crypt('sha512', $pwd_old, $hash_stored);
 
         if ($hash_stored === $hash_new)
         {
-            flood_clear_event('dh_atapp_password_try', $account->uid);
+            flood_clear_event('dh_atapp_password_try', $try_key);
             if (!$account->status)
             {
                 $ret['Success'] = false;

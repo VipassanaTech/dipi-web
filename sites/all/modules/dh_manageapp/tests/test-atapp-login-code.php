@@ -33,6 +33,16 @@ function ap_make_at($code, $mail, $pass) {
   return user_save(drupal_anonymous_user(), array('name' => $code . '.M', 'mail' => $mail, 'pass' => $pass, 'status' => 1));
 }
 function ap_rows($table, $col, $uid) { return (int) db_query("select count(*) from $table where $col = :u", array(':u' => $uid))->fetchField(); }
+function ap_clear_flood($uid, $name) {   // the code counts (per account) and the password counts (per login name)
+  db_delete('flood')->condition(db_or()->condition('identifier', (string) $uid)->condition('identifier', db_like('atapp:' . strtolower($name)) . '%', 'LIKE'))->execute();
+}
+function ap_pw_tries($name) { return (int) db_query("select count(*) from flood where event = 'dh_atapp_password_try' and identifier = :i", array(':i' => 'atapp:' . strtolower($name)))->fetchField(); }
+function ap_new_phone($user, $pass, $phone) {   // the code flow on a new phone; returns its device token
+  ap_wait();
+  ap_call(array($user, $pass, '', '', $phone));
+  $r = ap_call(array($user, $pass, ap_code(), '', $phone));
+  return isset($r['DeviceToken']) ? $r['DeviceToken'] : '';
+}
 function ap_wait() {   // pretend the last code email went out more than a minute ago (the app waits a minute between emails)
   db_update('dh_login_code_sent')->expression('lcs_expires', 'lcs_expires - 61')->execute();
 }
@@ -65,7 +75,7 @@ t_in_txn(function () {
 
   echo "\nSwitched on: a phone DIPI does not know gets a code by email\n";
   $conf['dh_login_code_atapp'] = 1;
-  db_delete('flood')->condition('identifier', (string) $at->uid)->execute();
+  ap_clear_flood($at->uid, 'ZZQ71.M');
   $r = ap_call(array('ZZQ71.M', 'Made-Up-Wrong-71', '', '', $phone));
   t_eq($r['Status'], 'FAIL', 'wrong password: refused');
   t_ok(!ap_mails(), 'and no code is sent (a code only after the right password)');
@@ -78,7 +88,8 @@ t_in_txn(function () {
   t_eq($m['to'], 'zzq71@example.com', 'the code goes to the DIPI login email');
   t_ok(strlen($code) === 6, 'the email has a 6-digit code');
   $flat = preg_replace('/\s+/', ' ', $m['body']);
-  t_ok(strpos($flat, 'from the AT Vipassana app (Samsung SM-A515F, Android 13) on ') !== FALSE, 'the email says it came from the AT app on that phone');
+  t_ok(strpos($flat, 'from the AT Vipassana app on ') !== FALSE && strpos($flat, 'Samsung') === FALSE,
+    'the email says it came from the AT app, without the phone name (text that whoever has the password could choose)');
   t_ok(strpos($flat, 'network address') === FALSE, "no network address (it would be the app server's, not the phone's)");
   t_ok(strpos($flat, 'Is this you? Then type the code in the AT Vipassana app.') !== FALSE, 'the email says to type the code in the app');
   t_ok(!isset($r['DeviceToken']), 'no device token yet');
@@ -101,7 +112,8 @@ t_in_txn(function () {
   $row = db_query("select * from dh_login_device where ld_uid = :u", array(':u' => $at->uid))->fetchObject();
   t_ok($row && $row->ld_token_hash === hash('sha256', $token), "DIPI keeps only the token's hash");
   t_eq($row ? $row->ld_agent : '', 'AT Vipassana app - Samsung SM-A515F, Android 13', 'the phone is named for the Known devices tab');
-  t_eq(dh_login_code_device_name($row ? $row->ld_agent : ''), 'AT Vipassana app - Samsung SM-A515F, Android 13', 'and the tab shows that name');
+  t_eq($row ? $row->ld_kind : '', 'app', 'kept as an app phone, not a browser');
+  t_eq(dh_login_code_device_name($row ? $row->ld_agent : '', $row ? $row->ld_kind : ''), 'AT Vipassana app - Samsung SM-A515F, Android 13', 'and the tab shows that name');
   t_eq(ap_rows('dh_login_code_sent', 'lcs_uid', $at->uid), 0, 'the used code is removed');
   $r = ap_call(array('ZZQ71.M', 'Made-Up-Pass-71', $code, '', $phone));
   t_ok($r['Status'] != 'OK', 'the same code does not work a second time');
@@ -119,6 +131,17 @@ t_in_txn(function () {
   $other = ap_make_at('ZZQ72', 'zzq72@example.com', 'Made-Up-Pass-72');
   $r = ap_call(array('ZZQ72.M', 'Made-Up-Pass-72', '', $token, $phone));
   t_eq($r['Status'], 'CODE_NEEDED', "another AT cannot use this AT's device token");
+
+  echo "\nPhones and browsers are kept apart\n";
+  t_ok(!dh_login_code_trusted($at->uid, $token), "the phone's device token does not work as the website's browser cookie");
+  $webtok = drupal_random_key(32);
+  _dh_login_code_remember($at->uid, $webtok, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0', '10.1.2.3', 'web');
+  $r = ap_call(array('ZZQ71.M', 'Made-Up-Pass-71', '', $webtok, $phone));
+  t_eq($r['Status'], 'CODE_NEEDED', "a remembered browser's cookie value does not work as an app device token");
+  t_ok(!dh_login_code_atapp_phone_known($at->uid, $webtok), 'so it cannot change the password in the app either');
+  db_delete('dh_login_device')->condition('ld_uid', $at->uid)->condition('ld_token_hash', hash('sha256', $webtok))->execute();
+  t_eq(dh_login_code_device_name('AT Vipassana app - <a href="http://x">Not you? Click here</a>'), 'Unknown browser',
+    'a browser that calls itself the AT app gets no raw name (website code email and Known devices)');
 
   echo "\nA new code is checked against the right AT only\n";
   ap_wait();
@@ -202,19 +225,55 @@ t_in_txn(function () {
   t_eq($res, array_fill(0, 5, 'FAIL'), 'five wrong passwords: refused');
   $r = ap_call(array('ZZQ77.M', 'Made-Up-Pass-77'));
   t_eq(array($r['Success'], $r['Status']), array(FALSE, 'TOO_MANY'), 'the sixth try is refused without checking, even the right password');
-  db_delete('flood')->condition('identifier', (string) $p->uid)->execute();
+  ap_call(array('ZZQ77.M', 'Wrong-7'));
+  ap_call(array('ZZQ77.M', 'Wrong-8'));
+  t_eq(ap_pw_tries('ZZQ77.M'), 5, 'tries made while locked are not counted, so the lock ends 6 hours after the 5th wrong try');
+  ap_clear_flood($p->uid, 'ZZQ77.M');
   ap_call(array('ZZQ77.M', 'Wrong-x'));
   $r = ap_call(array('ZZQ77.M', 'Made-Up-Pass-77'));
   t_eq($r['Status'], 'OK', 'the right password works');
-  t_eq((int) db_query("select count(*) from flood where identifier = :u", array(':u' => (string) $p->uid))->fetchField(), 0, 'and clears the count');
+  t_eq(ap_pw_tries('ZZQ77.M'), 0, 'and clears the count');
   $res = array();
   for ($i = 1; $i <= 5; $i++) { $r = ap_change(array('ZZQ77.M', 'Wrong-' . $i, 'Brand-New-Pass-1')); $res[] = $r['Success']; }
   $r = ap_change(array('ZZQ77.M', 'Made-Up-Pass-77', 'Brand-New-Pass-1'));
   t_eq($r['Success'], FALSE, 'the app password change has the same limit (sixth try refused, even the right old password)');
   $conf['dh_login_code_atapp'] = 1;
 
+  echo "\nA remembered phone is not locked out by wrong passwords typed elsewhere\n";
+  $k = ap_make_at('ZZQ81', 'zzq81@example.com', 'Made-Up-Pass-81');
+  $ktok = ap_new_phone('ZZQ81.M', 'Made-Up-Pass-81', $phone);
+  for ($i = 1; $i <= 5; $i++) ap_call(array('ZZQ81.M', 'Wrong-' . $i, '', '', 'Thief phone'));
+  $r = ap_call(array('ZZQ81.M', 'Made-Up-Pass-81', '', '', 'Thief phone'));
+  t_eq($r['Status'], 'TOO_MANY', 'after 5 wrong passwords, new phones are refused');
+  $r = ap_call(array('ZZQ81.M', 'Made-Up-Pass-81', '', $ktok, $phone));
+  t_eq($r['Status'], 'OK', 'but the AT\'s remembered phone still logs in');
+  for ($i = 1; $i <= 5; $i++) ap_call(array('ZZQ81.M', 'Wrong-' . $i, '', $ktok, $phone));
+  $r = ap_call(array('ZZQ81.M', 'Made-Up-Pass-81', '', $ktok, $phone));
+  t_eq($r['Status'], 'TOO_MANY', 'a remembered phone has its own limit of 5 (a stolen token cannot guess the password)');
+
+  echo "\nLogin names that do not exist are counted the same way\n";
+  $res = array();
+  for ($i = 1; $i <= 6; $i++) { $r = ap_call(array('ZZQNOBODY.M', 'Wrong-' . $i, '', '', $phone)); $res[] = $r['Status']; }
+  t_eq($res, array('FAIL', 'FAIL', 'FAIL', 'FAIL', 'FAIL', 'TOO_MANY'), 'the 6th try is TOO_MANY too, so the answer does not show which names are real');
+
+  echo "\nOne code email at a time for one login\n";
+  $one = ap_make_at('ZZQ82', 'zzq82@example.com', 'Made-Up-Pass-82');
+  db_insert('semaphore')->fields(array('name' => 'dh_login_code_send_' . $one->uid, 'value' => 'another-request', 'expire' => microtime(TRUE) + 30))->execute();
+  $n = count(ap_mails());
+  $r = ap_call(array('ZZQ82.M', 'Made-Up-Pass-82', '', '', $phone));
+  t_eq(array($r['Status'], count(ap_mails())), array('CODE_NEEDED', $n), 'while another request is sending a code for this login: no second email');
+  db_delete('semaphore')->condition('name', 'dh_login_code_send_' . $one->uid)->execute();
+  $r = ap_call(array('ZZQ82.M', 'Made-Up-Pass-82', '', '', $phone));
+  t_eq(array($r['Status'], count(ap_mails())), array('CODE_NEEDED', $n + 1), 'once it is done, a code is sent');
+
+  echo "\nA code works once, even for requests at the same moment\n";
+  $c82 = ap_code();
+  $earlier = dh_login_code_valid_codes($one->uid);   // what a second request read before the first one used the code
+  t_eq(dh_login_code_verify($one->uid, $c82, $earlier), 'ok', 'the first use works');
+  t_eq(dh_login_code_verify($one->uid, $c82, $earlier), 'wrong', 'a second use with the same earlier read does not');
+
   echo "\nA password change in the app needs this phone's device token, and removes the other phones\n";
-  db_delete('flood')->condition('identifier', (string) $at->uid)->execute();
+  ap_clear_flood($at->uid, 'ZZQ71.M');
   ap_wait();
   ap_call(array('ZZQ71.M', 'Made-Up-Pass-71', '', '', 'Second phone'));
   $r = ap_call(array('ZZQ71.M', 'Made-Up-Pass-71', ap_code(), '', 'Second phone'));
@@ -226,8 +285,10 @@ t_in_txn(function () {
   $r = ap_change(array('ZZQ71.M', 'Made-Up-Pass-71', 'Brand-New-Pass-2', str_repeat('B', 43)));
   t_eq($r['Success'], FALSE, 'a device token DIPI does not know: refused');
   t_ok(user_check_password('Made-Up-Pass-71', user_load($at->uid, TRUE)), 'and the password is not changed');
+  db_insert('sessions')->fields(array('uid' => $at->uid, 'sid' => 'zzq-test-sid-' . mt_rand(), 'ssid' => '', 'hostname' => '10.0.0.1', 'timestamp' => REQUEST_TIME, 'cache' => 0, 'session' => ''))->execute();
   $r = ap_change(array('ZZQ71.M', 'Made-Up-Pass-71', 'Brand-New-Pass-2', $token));
   t_eq($r['Success'], TRUE, "with this phone's device token: password changed");
+  t_eq(ap_rows('sessions', 'uid', $at->uid), 0, "the AT's open DIPI website logins are ended, as a website password change does");
   t_eq(ap_rows('dh_login_device', 'ld_uid', $at->uid), 1, 'the other phone is removed');
   $r = ap_call(array('ZZQ71.M', 'Brand-New-Pass-2', '', $token, $phone));
   t_eq($r['Status'], 'OK', 'this phone still logs in without a code');
@@ -259,7 +320,7 @@ t_in_txn(function () {
   $row = (string) db_query("select ld_agent from dh_login_device where ld_uid = :u order by ld_id desc limit 1", array(':u' => $at->uid))->fetchField();
   t_ok($r['Status'] == 'OK' && strpbrk($row, "<>\n") === FALSE && strlen($row) <= strlen('AT Vipassana app - ') + 60,
     'an odd phone name is cleaned (no < > or new lines) and cut to 60 characters');
-  t_ok(strpos($flat, '<b>') === FALSE, 'and it is cleaned in the email too');
+  t_ok(strpos($flat, 'Pixel') === FALSE, 'and it is not in the email');
 });
 
 t_done();
