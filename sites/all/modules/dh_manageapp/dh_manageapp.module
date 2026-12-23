@@ -151,6 +151,25 @@ function dh_manageapp_menu()
            'page callback' => 'dh_login_code_page',
            'access callback' => 'user_is_logged_in',
            'type' => MENU_CALLBACK);
+    $items['user/%user/devices'] = array('title' => 'Known devices',
+           'page callback' => 'dh_login_code_devices_page',
+           'page arguments' => array(1),
+           'access callback' => 'dh_login_code_devices_access',
+           'access arguments' => array(1),
+           'type' => MENU_LOCAL_TASK,
+           'weight' => 5);
+    $items['user/%user/devices/remove/%'] = array('title' => 'Remove device',
+           'page callback' => 'drupal_get_form',
+           'page arguments' => array('dh_login_code_device_remove_form', 1, 4),
+           'access callback' => 'dh_login_code_devices_access',
+           'access arguments' => array(1),
+           'type' => MENU_CALLBACK);
+    $items['user/%user/devices/remove-others'] = array('title' => 'Remove devices',
+           'page callback' => 'drupal_get_form',
+           'page arguments' => array('dh_login_code_device_remove_others_form', 1),
+           'access callback' => 'dh_login_code_devices_access',
+           'access arguments' => array(1),
+           'type' => MENU_CALLBACK);
 
     // Announcements (inc/announcements.inc): admin pages + one archive per audience.
     $items['announcements/manage'] = array('title' => t('Manage Announcements'),
@@ -3814,6 +3833,14 @@ function dh_manageapp_user_login(&$edit, $account) {
     if (drupal_is_cli())
         return;
     dh_login_code_on_login($account, current_path());
+}
+
+/**
+ * Implements hook_user_update(): a new password removes the account's other remembered devices (inc/login-code.inc).
+ */
+function dh_manageapp_user_update(&$edit, $account, $category) {
+    if (isset($account->original) && $account->pass != $account->original->pass)
+        dh_login_code_password_changed($account);
 }
 
 /**

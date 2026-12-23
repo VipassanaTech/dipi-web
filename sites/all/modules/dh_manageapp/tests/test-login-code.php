@@ -1,7 +1,7 @@
 <?php
 // Login code for new devices (owner, 23 Dec 2026): a person who logs in on
 // the website from a computer or phone DIPI does not know gets a 6-digit code by email and must type it before DIPI
-// opens. A confirmed device is remembered for 30 days. Server accounts (API roles) skip it, but only when they log in
+// opens. A confirmed device is remembered until it is removed (Known devices tab). Server accounts (API roles) skip it, but only when they log in
 // from their own server's address. Password-reset links get the code too, so a reset link alone never opens DIPI.
 // Addresses below are documentation examples (198.51.100.x = a server, 203.0.113.x = anyone else).
 // Made-up accounts in a rolled-back transaction; email goes to Drupal's test mail collector, nothing is sent.
@@ -157,7 +157,7 @@ t_in_txn(function () {
   $_SESSION['dh_login_code']['expires'] = REQUEST_TIME - 1;
   t_eq(dh_login_code_check($code3), 'expired', 'a code older than 15 minutes is refused');
 
-  echo "\nA confirmed device is remembered for 30 days\n";
+  echo "\nA confirmed device is remembered until it is removed\n";
   $_SESSION = array();
   $_COOKIE = array();
   dh_login_code_trust($a->uid);
@@ -165,7 +165,7 @@ t_in_txn(function () {
   t_ok(strlen($tok) >= 32, 'the device gets a long random cookie');
   $row = db_query("select * from dh_login_device where ld_uid = :u", array(':u' => $a->uid))->fetchObject();
   t_ok($row && $row->ld_token_hash === hash('sha256', $tok), "only the cookie's hash is stored");
-  t_ok($row && $row->ld_expires >= REQUEST_TIME + 29 * 86400 && $row->ld_expires <= REQUEST_TIME + 31 * 86400, 'remembered for 30 days');
+  t_eq($row ? (int) $row->ld_expires : NULL, 0, 'no end date: kept until it is removed');
   lc_clear_mails();
   t_eq(dh_login_code_on_login($a, 'user/login'), 'trusted', 'next login from that device: no code');
   t_ok(!lc_mails() && empty($_SESSION['dh_login_code']), 'no email, not waiting');
@@ -183,8 +183,138 @@ t_in_txn(function () {
   t_eq(dh_login_code_on_login($a, 'user/login'), 'sent', 'a changed cookie is not trusted');
   $_SESSION = array();
   $_COOKIE['DIPIDEV'] = $tok;
-  db_update('dh_login_device')->fields(array('ld_expires' => REQUEST_TIME - 1))->condition('ld_uid', $a->uid)->execute();
-  t_eq(dh_login_code_on_login($a, 'user/login'), 'sent', 'after 30 days the code is asked again');
+
+  echo "\nA second device does not push out the first\n";
+  $k = lc_make_user('zzq-lc-known@example.com');
+  $user = $k;
+  $_SESSION = array();
+  $_COOKIE = array();
+  dh_login_code_trust($k->uid);
+  $k_pc = $_COOKIE['DIPIDEV'];
+  $_COOKIE = array();
+  dh_login_code_trust($k->uid);
+  $k_phone = $_COOKIE['DIPIDEV'];
+  t_ok($k_phone !== $k_pc, 'the phone gets its own cookie');
+  t_eq((int) db_query("select count(*) from dh_login_device where ld_uid = :u", array(':u' => $k->uid))->fetchField(), 2, 'both devices are remembered');
+  $_COOKIE['DIPIDEV'] = $k_pc;
+  t_eq(dh_login_code_on_login($k, 'user/login'), 'trusted', 'the computer is still known after the phone was added');
+
+  echo "\nAn end date can still be set if ever wanted (dh_login_code_trust_days)\n";
+  $conf['dh_login_code_trust_days'] = 30;
+  $e = lc_make_user('zzq-lc-limited@example.com');
+  $user = $e;
+  $_SESSION = array();
+  $_COOKIE = array();
+  dh_login_code_trust($e->uid);
+  $row = db_query("select * from dh_login_device where ld_uid = :u", array(':u' => $e->uid))->fetchObject();
+  t_ok($row && $row->ld_expires >= REQUEST_TIME + 29 * 86400 && $row->ld_expires <= REQUEST_TIME + 31 * 86400, 'with a 30-day setting: remembered for 30 days');
+  db_update('dh_login_device')->fields(array('ld_expires' => REQUEST_TIME - 1))->condition('ld_uid', $e->uid)->execute();
+  t_eq(dh_login_code_on_login($e, 'user/login'), 'sent', 'and after that the code is asked again');
+  unset($conf['dh_login_code_trust_days']);
+
+  echo "\nKnown devices tab: each person sees their own\n";
+  $adm = lc_make_user('zzq-lc-admin@example.com', 'administrator');
+  $user = $k;
+  t_ok(dh_login_code_devices_access($k), 'a person can open their own Known devices');
+  t_ok(!dh_login_code_devices_access($a), "but not a colleague's");
+  $user = $adm;
+  t_ok(dh_login_code_devices_access($k), "an administrator can open anyone's");
+  $user = drupal_anonymous_user();
+  t_ok(!dh_login_code_devices_access($k), 'nobody when logged out');
+  $user = $k;
+  $conf['dh_login_code_enabled'] = 0;
+  t_ok(!dh_login_code_devices_access($k), 'the tab is hidden while the login code is switched off');
+  $conf['dh_login_code_enabled'] = 1;
+  $list = dh_login_code_devices($k->uid);
+  t_eq(count($list), 2, "the list has this person's 2 devices");
+  $only_k = TRUE;
+  foreach ($list as $d) $only_k = $only_k && (int) $d->ld_uid === (int) $k->uid;
+  t_ok($only_k, "and nobody else's");
+  t_eq(dh_login_code_device_name('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'), 'Chrome on Windows', 'device name: Chrome on Windows');
+  t_eq(dh_login_code_device_name('Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36'), 'Chrome on Android', 'device name: Chrome on Android');
+  t_eq(dh_login_code_device_name('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'), 'Safari on iPhone', 'device name: Safari on iPhone');
+  t_eq(dh_login_code_device_name('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0'), 'Edge on Windows', 'device name: Edge on Windows');
+  t_eq(dh_login_code_device_name(''), 'Unknown browser', 'device name: unknown');
+  t_eq(dh_login_code_mask_ip('198.51.100.23'), '198.51.x.x', 'address shown partly hidden');
+  t_eq(dh_login_code_mask_ip('2001:db8:1c3a:5::1'), '2001:db8:x', 'IPv6 address shown partly hidden');
+
+  echo "\nRemove a device\n";
+  $id_of = function ($uid, $tok) { return (int) db_query("select ld_id from dh_login_device where ld_uid = :u and ld_token_hash = :h", array(':u' => $uid, ':h' => hash('sha256', $tok)))->fetchField(); };
+  $a_id = $id_of($a->uid, $tok);
+  t_ok($a_id > 0, "(a colleague's device exists)");
+  t_eq(dh_login_code_device_remove($k->uid, $a_id), 0, "the number of someone else's device removes nothing");
+  t_eq($id_of($a->uid, $tok), $a_id, "the colleague's device is still there");
+  t_eq(dh_login_code_device_remove($k->uid, $id_of($k->uid, $k_phone)), 1, 'removing the phone');
+  $_SESSION = array();
+  $_COOKIE['DIPIDEV'] = $k_phone;
+  t_eq(dh_login_code_on_login($k, 'user/login'), 'sent', 'the removed phone needs a code again');
+  $_SESSION = array();
+  $_COOKIE['DIPIDEV'] = $k_pc;
+  t_eq(dh_login_code_on_login($k, 'user/login'), 'trusted', 'the computer is still known');
+
+  echo "\nRemoving a device logs the account out everywhere else\n";
+  $sess = function ($uid, $sid) { db_insert('sessions')->fields(array('uid' => $uid, 'sid' => $sid, 'ssid' => '', 'hostname' => '203.0.113.9', 'timestamp' => REQUEST_TIME, 'cache' => 0, 'session' => ''))->execute(); };
+  $sids = function ($uid) { return db_query("select sid from sessions where uid = :u order by sid", array(':u' => $uid))->fetchCol(); };
+  $sess($k->uid, 'zzq-lc-keep'); $sess($k->uid, 'zzq-lc-other1'); $sess($k->uid, 'zzq-lc-other2'); $sess($a->uid, 'zzq-lc-colleague');
+  t_eq(dh_login_code_end_other_sessions($k->uid, 'zzq-lc-keep'), 2, 'the 2 other logins of this account end');
+  t_eq($sids($k->uid), array('zzq-lc-keep'), 'the login used to remove it stays');
+  t_eq($sids($a->uid), array('zzq-lc-colleague'), "a colleague's login is untouched");
+  t_eq(dh_login_code_end_other_sessions(0, ''), 0, 'never touches logged-out visitors');
+
+  echo "\nAn administrator removes someone's device (the confirm page)\n";
+  $_COOKIE = array();
+  dh_login_code_trust($k->uid);
+  $k_tab = $_COOKIE['DIPIDEV'];
+  $user = $adm;
+  $fs = array('values' => array('confirm' => 1, 'op' => 'Remove'));
+  drupal_form_submit('dh_login_code_device_remove_form', $fs, $k, $id_of($k->uid, $k_tab));
+  t_eq($id_of($k->uid, $k_tab), 0, 'the device is removed');
+  t_eq($sids($k->uid), array(), 'and that person is logged out everywhere');
+  t_eq($sids($a->uid), array('zzq-lc-colleague'), "a colleague's login is untouched");
+  t_ok($id_of($k->uid, $k_pc) > 0, "the person's other device stays known");
+
+  echo "\nRemove all other devices\n";
+  $user = $k;
+  $_COOKIE = array();
+  dh_login_code_trust($k->uid);
+  $_COOKIE = array();
+  dh_login_code_trust($k->uid);
+  $_COOKIE['DIPIDEV'] = $k_pc;
+  t_eq(dh_login_code_device_remove_others($k->uid, hash('sha256', $k_pc)), 2, 'the 2 other devices are removed');
+  t_eq(db_query("select ld_token_hash from dh_login_device where ld_uid = :u", array(':u' => $k->uid))->fetchCol(), array(hash('sha256', $k_pc)), 'only this device stays');
+
+  echo "\nChanging the password removes the other devices\n";
+  $_COOKIE = array();
+  dh_login_code_trust($k->uid);
+  $_COOKIE['DIPIDEV'] = $k_pc;
+  $changed = clone $k;
+  $changed->original = clone $k;
+  $changed->pass = 'zzq-a-new-hash';
+  $edit = array();
+  $user = $k;
+  dh_manageapp_user_update($edit, $changed, 'account');
+  t_eq(db_query("select ld_token_hash from dh_login_device where ld_uid = :u", array(':u' => $k->uid))->fetchCol(), array(hash('sha256', $k_pc)), 'the person changed it: only the device used to change it stays');
+  $user = $adm;
+  dh_manageapp_user_update($edit, $changed, 'account');
+  t_eq((int) db_query("select count(*) from dh_login_device where ld_uid = :u", array(':u' => $k->uid))->fetchField(), 0, 'an administrator changed it: all devices are removed');
+  $_COOKIE = array();
+  dh_login_code_trust($k->uid);
+  $same = clone $k;
+  $same->original = clone $k;
+  dh_manageapp_user_update($edit, $same, 'account');
+  t_eq((int) db_query("select count(*) from dh_login_device where ld_uid = :u", array(':u' => $k->uid))->fetchField(), 1, 'a save without a password change removes nothing');
+
+  echo "\nThe code page box no longer says 30 days\n";
+  $f = lc_make_user('zzq-lc-form@example.com');
+  $user = $f;
+  $_SESSION = array();
+  $_COOKIE = array();
+  dh_login_code_on_login($f, 'user/login');
+  $form = drupal_get_form('dh_login_code_form');
+  $title = isset($form['remember']['#title']) ? $form['remember']['#title'] : '';
+  t_ok(strpos($title, 'Remember this computer or phone') === 0 && strpos($title, '30 days') === FALSE, 'box: "Remember this computer or phone (untick ...)"');
+  $user = $a;
+  $_SESSION = array();
 
   echo "\nNo more than 5 codes an hour for one account\n";
   $c = lc_make_user('zzq-lc-many@example.com');
@@ -215,6 +345,10 @@ t_in_txn(function () {
   $items = dh_manageapp_menu();
   t_ok(isset($items['login-code']), 'the code page has a route');
   t_ok(function_exists('dh_manageapp_user_login') && function_exists('dh_manageapp_mail'), 'login and email hooks exist');
+  t_ok(isset($items['user/%user/devices']) && $items['user/%user/devices']['type'] == MENU_LOCAL_TASK
+    && $items['user/%user/devices']['access callback'] == 'dh_login_code_devices_access', 'Known devices is a tab on the account page, own account or administrator');
+  t_ok(isset($items['user/%user/devices/remove/%']) && isset($items['user/%user/devices/remove-others']), 'the two remove pages have routes');
+  t_ok(function_exists('dh_manageapp_user_update'), 'the password-change hook exists');
   module_implements('init', FALSE, TRUE);
   $impl = module_implements('init');
   t_eq($impl ? reset($impl) : NULL, 'dh_manageapp', 'the code check runs before other start-of-page checks');

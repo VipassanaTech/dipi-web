@@ -3,7 +3,9 @@
  * Login code for new devices (23 Dec 2026).
  *
  * A person who logs in on the website from a computer or phone DIPI does not know yet gets a 6-digit code by email, and DIPI opens only after the code is typed. A confirmed device is
- * remembered for 30 days (cookie DIPIDEV; only its sha256 is stored, in dh_login_device). The login itself still
+ * remembered until it is removed (cookie DIPIDEV, renewed at every login; only its sha256 is stored, in dh_login_device).
+ * Each person sees and removes their own devices on the "Known devices" tab of their account page (administrators: anyone's);
+ * removing a device ends that account's other logins, and a password change removes all other devices. The login itself still
  * happens as before; until the code is typed, dh_login_code_gate() (run first in hook_init) lets that session see
  * only the code page and "Log out", and refuses app/API calls.
  *
@@ -14,7 +16,7 @@
  * new-password page.
  *
  * Settings (Drupal variables): dh_login_code_enabled (default 0 = off), dh_login_code_exempt_roles,
- * dh_login_code_exempt_ips, dh_login_code_minutes (15), dh_login_code_trust_days (30).
+ * dh_login_code_exempt_ips, dh_login_code_minutes (15), dh_login_code_trust_days (0 = no end date).
  * Table: deploy/2026-12-23-login-code-schema.sql. Test: tests/test-login-code.php.
  */
 
@@ -235,11 +237,14 @@ function dh_login_code_trusted($uid, $token)
 {
 	if ($token === '')
 		return FALSE;
-	$id = db_query("select ld_id from dh_login_device where ld_uid = :u and ld_token_hash = :h and ld_expires > :now limit 1",
+	// ld_expires 0 = no end date (the default): kept until the person removes it.
+	$id = db_query("select ld_id from dh_login_device where ld_uid = :u and ld_token_hash = :h and (ld_expires = 0 or ld_expires > :now) limit 1",
 		array(':u' => (int) $uid, ':h' => hash('sha256', $token), ':now' => REQUEST_TIME))->fetchField();
 	if (!$id)
 		return FALSE;
-	db_update('dh_login_device')->fields(array('ld_last_used' => REQUEST_TIME))->condition('ld_id', $id)->execute();
+	db_update('dh_login_device')->fields(array('ld_last_used' => REQUEST_TIME, 'ld_ip' => substr(ip_address(), 0, 45)))->condition('ld_id', $id)->execute();
+	// Browsers keep a cookie for 400 days at most: renew it at every login, so a device in use stays known.
+	_dh_login_code_set_cookie($token);
 	return TRUE;
 }
 
@@ -251,16 +256,18 @@ function dh_login_code_trust($uid)
 	if ($token === '')
 		$token = drupal_random_key(32);
 	$hash = hash('sha256', $token);
+	$expired = db_and()->condition('ld_expires', 0, '>')->condition('ld_expires', REQUEST_TIME, '<');
 	db_delete('dh_login_device')
-		->condition(db_or()->condition('ld_expires', REQUEST_TIME, '<')->condition('ld_token_hash', $hash))
+		->condition(db_or()->condition($expired)->condition('ld_token_hash', $hash))
 		->condition('ld_uid', $uid)
 		->execute();
+	$days = (int) variable_get('dh_login_code_trust_days', 0);
 	db_insert('dh_login_device')->fields(array(
 		'ld_uid' => $uid,
 		'ld_token_hash' => $hash,
 		'ld_created' => REQUEST_TIME,
 		'ld_last_used' => REQUEST_TIME,
-		'ld_expires' => REQUEST_TIME + (int) variable_get('dh_login_code_trust_days', 30) * 86400,
+		'ld_expires' => $days > 0 ? REQUEST_TIME + $days * 86400 : 0,
 		'ld_ip' => substr(ip_address(), 0, 45),
 		'ld_agent' => substr(isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '', 0, 255),
 	))->execute();
@@ -276,6 +283,195 @@ function _dh_login_code_set_cookie($token)
 	$params = session_get_cookie_params();
 	setcookie(DH_LC_COOKIE, $token, array('expires' => REQUEST_TIME + 365 * 86400, 'path' => '/',
 		'domain' => $params['domain'], 'secure' => !empty($is_https), 'httponly' => TRUE, 'samesite' => 'Lax'));
+}
+
+/* ---- Known devices tab (user/%user/devices): see and remove remembered computers and phones ---- */
+
+/* Own account, or an administrator; only while the login code is switched on. */
+function dh_login_code_devices_access($account)
+{
+	global $user;
+	if (!dh_login_code_enabled() || empty($user->uid) || empty($account->uid))
+		return FALSE;
+	return (int) $user->uid === (int) $account->uid || user_access('administer users');
+}
+
+function dh_login_code_devices($uid)
+{
+	return db_query("select * from dh_login_device where ld_uid = :u and (ld_expires = 0 or ld_expires > :now) order by ld_last_used desc, ld_id desc",
+		array(':u' => (int) $uid, ':now' => REQUEST_TIME))->fetchAll();
+}
+
+/* "Chrome on Windows" from the browser's description. Order matters: Edge, Opera and Samsung also say Chrome and Safari. */
+function dh_login_code_device_name($agent)
+{
+	$agent = (string) $agent;
+	$browser = 'Unknown browser';
+	foreach (array('Edg/' => 'Edge', 'EdgA/' => 'Edge', 'EdgiOS/' => 'Edge', 'OPR/' => 'Opera', 'SamsungBrowser/' => 'Samsung Internet',
+		'UCBrowser/' => 'UC Browser', 'Firefox/' => 'Firefox', 'FxiOS/' => 'Firefox', 'CriOS/' => 'Chrome', 'Chrome/' => 'Chrome',
+		'Safari/' => 'Safari') as $mark => $name)
+		if (strpos($agent, $mark) !== FALSE)
+		{
+			$browser = $name;
+			break;
+		}
+	foreach (array('iPhone' => 'iPhone', 'iPad' => 'iPad', 'Android' => 'Android', 'Windows' => 'Windows', 'CrOS' => 'Chromebook',
+		'Macintosh' => 'Mac', 'Linux' => 'Linux') as $mark => $name)
+		if (strpos($agent, $mark) !== FALSE)
+			return $browser . ' on ' . $name;
+	return $browser;
+}
+
+/* 198.51.x.x / 2001:db8:x - enough to recognise a network, not the exact address. */
+function dh_login_code_mask_ip($ip)
+{
+	$ip = (string) $ip;
+	if (preg_match('/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/', $ip, $m))
+		return $m[1] . '.' . $m[2] . '.x.x';
+	if (strpos($ip, ':') !== FALSE)
+	{
+		$parts = explode(':', $ip);
+		return $parts[0] . ':' . (isset($parts[1]) ? $parts[1] : '') . ':x';
+	}
+	return '';
+}
+
+/* Remove one device of this account (a number belonging to someone else removes nothing). Returns rows removed. */
+function dh_login_code_device_remove($uid, $ld_id)
+{
+	return db_delete('dh_login_device')->condition('ld_uid', (int) $uid)->condition('ld_id', (int) $ld_id)->execute();
+}
+
+/* Remove all devices of this account except the one with $keep_hash ('' = remove all). Returns rows removed. */
+function dh_login_code_device_remove_others($uid, $keep_hash)
+{
+	$q = db_delete('dh_login_device')->condition('ld_uid', (int) $uid);
+	if ($keep_hash !== '')
+		$q->condition('ld_token_hash', $keep_hash, '<>');
+	return $q->execute();
+}
+
+/* End every login of this account except the session $keep_sid ('' = all). A removed phone may still be logged in. */
+function dh_login_code_end_other_sessions($uid, $keep_sid)
+{
+	$uid = (int) $uid;
+	if ($uid <= 0)
+		return 0;
+	$q = db_delete('sessions')->condition('uid', $uid);
+	if ($keep_sid !== '')
+		$q->condition('sid', $keep_sid, '<>')->condition('ssid', $keep_sid, '<>');
+	return $q->execute();
+}
+
+/* The device this browser is, for this account ('' if none). */
+function _dh_login_code_this_device_hash($account)
+{
+	global $user;
+	$token = dh_login_code_device_token();
+	return ($token !== '' && (int) $user->uid === (int) $account->uid) ? hash('sha256', $token) : '';
+}
+
+/* hook_user_update: a new password removes every other device. Drupal itself already ends the other logins. */
+function dh_login_code_password_changed($account)
+{
+	if (empty($account->uid) || !db_table_exists('dh_login_device'))
+		return;
+	$n = dh_login_code_device_remove_others($account->uid, _dh_login_code_this_device_hash($account));
+	if ($n)
+		watchdog('login code', 'Password changed for user @uid: @n other remembered device(s) removed.', array('@uid' => $account->uid, '@n' => $n));
+}
+
+function dh_login_code_devices_page($account)
+{
+	global $user;
+	$own = (int) $user->uid === (int) $account->uid;
+	drupal_set_title('Known devices');
+	$this_hash = _dh_login_code_this_device_hash($account);
+	$rows = array();
+	foreach (dh_login_code_devices($account->uid) as $d)
+	{
+		$name = check_plain(dh_login_code_device_name($d->ld_agent));
+		if ($this_hash !== '' && $d->ld_token_hash === $this_hash)
+			$name .= ' <b>(this device)</b>';
+		$rows[] = array(
+			$name,
+			check_plain(format_date($d->ld_created, 'custom', 'j M Y')),
+			check_plain(format_date($d->ld_last_used, 'custom', 'j M Y, H:i')),
+			check_plain(dh_login_code_mask_ip($d->ld_ip)),
+			l('Remove', 'user/' . (int) $account->uid . '/devices/remove/' . (int) $d->ld_id),
+		);
+	}
+	$who = $own ? 'your account' : 'the account "' . check_plain($account->name) . '"';
+	$out = '<p>These computers and phones can log in to ' . $who . ' without an emailed code. '
+		. 'Remove any you do not recognise or no longer use: it will need a new code at its next login.</p>';
+	if (!$rows)
+		return $out . '<p>No computers or phones are remembered for ' . $who . '.</p>';
+	$out .= theme('table', array('header' => array('Device', 'First confirmed', 'Last used', 'Last address', ''), 'rows' => $rows));
+	$out .= '<p>' . l($own ? 'Remove all other computers and phones' : 'Remove all computers and phones',
+		'user/' . (int) $account->uid . '/devices/remove-others') . '</p>';
+	return $out;
+}
+
+/* After a removal: end the account's other logins (an administrator's removal ends all of them). */
+function _dh_login_code_after_remove($account)
+{
+	global $user;
+	$own = (int) $user->uid === (int) $account->uid;
+	$ended = dh_login_code_end_other_sessions($account->uid, $own ? session_id() : '');
+	return $own ? 'You were logged out on other computers and phones (' . (int) $ended . ').'
+		: 'The account was logged out everywhere (' . (int) $ended . ').';
+}
+
+function dh_login_code_device_remove_form($form, &$form_state, $account, $ld_id)
+{
+	$d = ctype_digit((string) $ld_id) ? db_query("select * from dh_login_device where ld_id = :id and ld_uid = :u",
+		array(':id' => (int) $ld_id, ':u' => (int) $account->uid))->fetchObject() : FALSE;
+	if (!$d)
+	{
+		drupal_not_found();
+		drupal_exit();
+	}
+	global $user;
+	$own = (int) $user->uid === (int) $account->uid;
+	$form_state['dh_device'] = array('account' => $account, 'ld_id' => (int) $d->ld_id);
+	$desc = 'It will need an emailed code at its next login. ' . ($own
+		? 'Your account will also be logged out on all other computers and phones (not this one); remembered ones can log in again without a code.'
+		: 'This account will also be logged out everywhere.');
+	// confirm_form() shows the question as given (no escaping).
+	return confirm_form($form, 'Remove "' . check_plain(dh_login_code_device_name($d->ld_agent)) . '" (last used ' . check_plain(format_date($d->ld_last_used, 'custom', 'j M Y')) . ')?',
+		'user/' . (int) $account->uid . '/devices', $desc, 'Remove', 'Cancel');
+}
+
+function dh_login_code_device_remove_form_submit($form, &$form_state)
+{
+	global $user;
+	$account = $form_state['dh_device']['account'];
+	$n = dh_login_code_device_remove($account->uid, $form_state['dh_device']['ld_id']);
+	watchdog('login code', 'User @actor removed remembered device @id of user @uid.',
+		array('@actor' => $user->uid, '@id' => $form_state['dh_device']['ld_id'], '@uid' => $account->uid));
+	drupal_set_message(($n ? 'The device was removed. ' : '') . _dh_login_code_after_remove($account));
+	$form_state['redirect'] = 'user/' . (int) $account->uid . '/devices';
+}
+
+function dh_login_code_device_remove_others_form($form, &$form_state, $account)
+{
+	global $user;
+	$own = (int) $user->uid === (int) $account->uid;
+	$form_state['dh_device'] = array('account' => $account);
+	$q = $own ? 'Remove all other computers and phones?' : 'Remove all computers and phones of "' . check_plain($account->name) . '"?';   // shown unescaped
+	$desc = $own ? 'They will need an emailed code at their next login, and your account will be logged out on them. This computer or phone stays.'
+		: 'They will need an emailed code at their next login, and this account will be logged out everywhere.';
+	return confirm_form($form, $q, 'user/' . (int) $account->uid . '/devices', $desc, 'Remove', 'Cancel');
+}
+
+function dh_login_code_device_remove_others_form_submit($form, &$form_state)
+{
+	global $user;
+	$account = $form_state['dh_device']['account'];
+	$n = dh_login_code_device_remove_others($account->uid, _dh_login_code_this_device_hash($account));
+	watchdog('login code', 'User @actor removed @n remembered device(s) of user @uid.', array('@actor' => $user->uid, '@n' => $n, '@uid' => $account->uid));
+	drupal_set_message((int) $n . ' device(s) removed. ' . _dh_login_code_after_remove($account));
+	$form_state['redirect'] = 'user/' . (int) $account->uid . '/devices';
 }
 
 /* ---- Email ---- */
@@ -349,7 +545,7 @@ function dh_login_code_form($form, &$form_state)
 	);
 	$form['remember'] = array(
 		'#type' => 'checkbox',
-		'#title' => 'Remember this computer or phone for 30 days (untick this on a shared or public computer)',
+		'#title' => 'Remember this computer or phone (untick this on a shared or public computer)',
 		'#default_value' => 1,
 	);
 	$form['actions'] = array('#type' => 'actions');
