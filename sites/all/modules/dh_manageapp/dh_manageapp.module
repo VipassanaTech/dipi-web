@@ -2338,24 +2338,31 @@ function _dh_log_table_css()
 
 function _get_activity()
 {
-	$app_id = arg(1);
-	$q = "select l_msg , name, l_tstamp from dh_log left join users on l_user=uid where l_module='Applicant' and l_identifier='$app_id' and l_event in ('Status Change', 'Letter', 'LC Workflow') order by l_tstamp desc";
-	$res = db_query($q);
+	print dh_app_activity_html(arg(1));
+	exit;
+}
+
+/** The Activity Log table of one application (the menu loader has already checked access to it). */
+function dh_app_activity_html($app_id)
+{
+	$q = "select l_msg , name, l_tstamp from dh_log left join users on l_user=uid where l_module='Applicant' and l_identifier = :app and l_event in ('Status Change', 'Letter', 'LC Workflow') order by l_tstamp desc";
+	$res = db_query($q, array(':app' => (int) $app_id));
 	$rows = array();
 	while( $row = $res->fetchAssoc())
 	{
 		$r = array();
 		$r[] = array('data' => _dh_fmt_dt($row['l_tstamp']), 'class' => array('lg-when'));
-		$r[] = $row['l_msg'];
-		$r[] = $row['name'];
+		// Messages hold text typed by staff (e.g. transfer comments) and addresses written as "Name <address>":
+		// show them as text, never as HTML.
+		$r[] = check_plain((string) $row['l_msg']);
+		$r[] = check_plain((string) $row['name']);
 		$rows[] = $r;
 	}
 	$header = array('DateTime', 'Activity', 'User');
 	$out = _dh_log_table_css() . '<h4>Activity Log</h4>';
 	if (!empty($rows))
 		$out .= theme('table', array('header' => $header, 'rows' => $rows, 'attributes' => array('class' => array('dh-log-table')))) ;
-	print $out;
-	exit;
+	return $out;
 }
 
 /* Tags allowed in an internal review note - enough to keep pasted formatting
