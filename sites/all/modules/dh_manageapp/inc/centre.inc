@@ -899,11 +899,19 @@ function dh_acco_handler()
 	    )
     ->pkey('csa_id')
     ->on( 'preRemove', function() { return false; })
-    // An edit (also the Delete button) is saved by row id only, so check every
-    // edited row belongs to this centre.
+    // The page-level check (the Editor keeps only ONE, so every rule is here):
+    // - only create, edit and remove are accepted (remove is cancelled by preRemove; a read has no action). Any other
+    //   word would skip every field check and still be saved as an edit by row id;
+    // - an edit (also the Delete button) is saved by row id only, so check every edited row belongs to this centre.
     ->validator( function ( $editor, $action, $data ) use ( $centre_id ) {
-        if ( $action != 'edit' )
+        if ( ! is_array( $data ) || ! isset( $data['action'] ) )
             return '';
+        if ( ! is_string( $data['action'] ) || ! in_array( $data['action'], array( 'create', 'edit', 'remove' ), true ) )
+            return 'Unknown action.';
+        if ( $data['action'] !== 'edit' )
+            return '';
+        if ( ! isset( $data['data'] ) || ! is_array( $data['data'] ) )
+            return 'Unknown action.';
         foreach ( array_keys( $data['data'] ) as $key ) {
             $row = $editor->db()->select( 'dh_center_setting_acco', 'csa_center',
                 array( 'csa_id' => str_replace( $editor->idPrefix(), '', $key ) ) )->fetch();
