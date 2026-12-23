@@ -102,7 +102,8 @@ function dh_login_code_start($account)
 		$code = sprintf('%06d', random_int(0, 999999));
 		flood_register_event('dh_login_code_send', 3600, $uid);
 		$message = drupal_mail('dh_manageapp', 'login_code', $account->mail, user_preferred_language($account),
-			array('account' => $account, 'code' => $code, 'minutes' => $minutes, 'ip' => ip_address()));
+			array('account' => $account, 'code' => $code, 'minutes' => $minutes, 'ip' => ip_address(),
+				'device' => dh_login_code_device_name(isset($_SERVER['HTTP_USER_AGENT']) ? $_SERVER['HTTP_USER_AGENT'] : '')));
 		$p['hash'] = _dh_login_code_hash($uid, $code);
 		$p['expires'] = REQUEST_TIME + $minutes * 60;
 		$p['sent'] = REQUEST_TIME;
@@ -483,11 +484,14 @@ function dh_login_code_mail(&$message, $params)
 	$message['subject'] = 'DIPI login code';
 	$message['body'][] = 'Your DIPI login code is: ' . $params['code'];
 	$message['body'][] = 'It works for ' . (int) $params['minutes'] . ' minutes.';
-	$message['body'][] = 'Someone signed in to DIPI as "' . $account->name . '" from a computer or phone DIPI does not know yet'
-		. ' (network address ' . $params['ip'] . ', ' . format_date(REQUEST_TIME, 'custom', 'j M Y, H:i') . ').'
-		. ' If this was you, type the code on the DIPI page.';
-	$message['body'][] = 'If this was NOT you: do not give this code to anyone. Someone knows your DIPI password.'
-		. ' Please change your password and tell the DIPI team.';
+	$device = isset($params['device']) && $params['device'] !== '' ? $params['device'] : 'a computer or phone';
+	if ($device === 'Unknown browser')
+		$device = 'an unknown browser';
+	$message['body'][] = 'Someone tried to log in to DIPI as "' . $account->name . '" with your password, from ' . $device
+		. ' (network address ' . $params['ip'] . ') on ' . format_date(REQUEST_TIME, 'custom', 'j M Y, H:i') . '.';
+	$message['body'][] = 'Is this you? Then type the code on the DIPI page.';
+	$message['body'][] = 'If this was not you, someone else has your DIPI password. Do not give this code to anyone, and change your'
+		. ' password now to a strong one that you do not use anywhere else (in DIPI: User account → Edit).';
 	$message['body'][] = 'DIPI never asks for this code by phone, WhatsApp or email.';
 }
 

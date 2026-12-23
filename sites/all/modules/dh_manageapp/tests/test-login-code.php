@@ -110,7 +110,9 @@ t_in_txn(function () {
   db_delete('flood')->condition('identifier', $a->uid)->execute();   // the codes above count towards the hourly limit
 
   echo "\nWebsite login from a new device: a code is emailed\n";
+  $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
   t_eq(dh_login_code_on_login($a, 'user/login'), 'sent', 'code sent');
+  unset($_SERVER['HTTP_USER_AGENT']);
   t_eq(count(lc_mails()), 1, 'one email');
   $m = lc_last_mail();
   t_eq($m['to'], 'zzq-lc-person@example.com', "to the account's own email");
@@ -119,6 +121,15 @@ t_in_txn(function () {
   t_ok($code === '' || strpos($m['subject'], $code) === FALSE, 'the code is not in the subject line');
   t_ok(strpos($m['body'], $a->name) !== FALSE, 'the email names the account');
   t_ok(stripos($m['body'], 'not you') !== FALSE, 'the email says what to do if it was not you');
+  $flat = preg_replace('/\s+/', ' ', $m['body']);   // email lines are wrapped at ~77 characters
+  t_ok(strpos($flat, 'with your password, from Chrome on Windows') !== FALSE, 'the email names the device the password was typed on');
+  t_ok(strpos($flat, 'Is this you?') !== FALSE, 'the email asks "Is this you?"');
+  t_ok(strpos($flat, 'someone else has your DIPI password') !== FALSE && strpos($flat, 'strong one that you do not use anywhere else') !== FALSE,
+    'if not: someone else has the password, change it to a strong one');
+  t_ok(stripos($flat, 'DIPI team') === FALSE, 'the email does not say to tell the DIPI team');
+  $um = array('body' => array());
+  dh_login_code_mail($um, array('account' => $a, 'code' => '123456', 'minutes' => 15, 'ip' => '203.0.113.5', 'device' => dh_login_code_device_name('Mozilla/5.0')));
+  t_ok(strpos(implode(' ', $um['body']), 'with your password, from an unknown browser (') !== FALSE, 'a browser DIPI cannot name: "from an unknown browser"');
   $p = dh_login_code_pending();
   t_eq($p ? $p['uid'] : NULL, (int) $a->uid, 'this login now waits for the code');
   t_ok($code === '' || strpos(serialize($_SESSION), $code) === FALSE, 'the code itself is not kept in the session');
