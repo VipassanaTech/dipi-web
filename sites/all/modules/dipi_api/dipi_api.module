@@ -3448,6 +3448,27 @@ function _dipi_api_atapp_password_try($uid)
     return flood_is_allowed('dh_atapp_password_try', 5 + 1, 21600, $uid);
 }
 
+/* AT app strings: the last $tail parts (login code, device token, phone name) never hold "|||", so they are taken from the
+   right and a password ending in "|" stays whole. The rest must split into $head parts (check-cred: user + password, which may
+   hold anything; update-cred: user, old and new password). A device token part must look like one, or be empty. NULL = bad. */
+function _dipi_api_cred_parts($s, $head, $tail)
+{
+    $end = array();
+    for ($i = 0; $i < $tail; $i++)
+    {
+        $q = strrpos($s, '|||');
+        if ($q === FALSE)
+            return NULL;
+        array_unshift($end, substr($s, $q + 3));
+        $s = substr($s, 0, $q);
+    }
+    $token = $tail == 3 ? $end[1] : $end[0];
+    if ($token !== '' && !preg_match('/^[A-Za-z0-9_-]{32,128}$/', $token))
+        return NULL;
+    $start = $head == 2 ? explode('|||', $s, 2) : explode('|||', $s);
+    return count($start) == $head ? array_merge($start, $end) : NULL;
+}
+
 function _check_cred($data)
 {
     require_once DRUPAL_ROOT . '/' . variable_get('password_inc', 'includes/password.inc');
@@ -3493,7 +3514,10 @@ function _check_cred($data)
         // Old apps send user|||password. New apps send user|||password|||login_code|||device_token|||device_name
         // (the last 3 may be empty): the login code for phones DIPI does not know (inc/login-code.inc in dh_manageapp).
 
-        if(count($tmp) != 2 && count($tmp) != 5)
+        if (count($tmp) >= 5)
+            $tmp = _dipi_api_cred_parts($cred, 2, 3);
+
+        if(!$tmp || (count($tmp) != 2 && count($tmp) != 5))
         {
             $ret['Success'] = false;
             $ret['Message'] = "Credentials string is not as per the pattern.";
@@ -3624,7 +3648,10 @@ function _update_cred($data)
         $tmp = explode('|||', $update_cred);
         // user|||old_password|||new_password, and from the new apps |||device_token (needed once the AT app login code is on).
 
-        if(count($tmp) != 3 && count($tmp) != 4)
+        if (count($tmp) == 4)
+            $tmp = _dipi_api_cred_parts($update_cred, 3, 1);
+
+        if(!$tmp || (count($tmp) != 3 && count($tmp) != 4))
         {
             $ret['Success'] = false;
             $ret['Message'] = "Credentials string is not as per the pattern.";

@@ -222,6 +222,20 @@ t_in_txn(function () {
   $r = ap_call(array('ZZQ71.M', 'Brand-New-Pass-2', '', $token2, 'Second phone'));
   t_eq($r['Status'], 'CODE_NEEDED', 'the other phone needs a code again');
 
+  echo "\nPasswords with | in them (the extra parts are empty at first)\n";
+  $pipe = ap_make_at('ZZQ78', 'zzq78@example.com', 'Pipe|Pass|');
+  $conf['dh_login_code_atapp'] = 0;
+  $r = ap_call(array('ZZQ78.M', 'Pipe|Pass|', '', '', $phone));
+  t_eq($r['Status'], 'OK', 'a password ending in | works in the 5-part string');
+  $r = ap_call(array('ZZQ78.M', 'Pipe|Pass|'));
+  t_eq($r['Status'], 'OK', 'and in the old 2-part string');
+  user_save(user_load($pipe->uid, TRUE), array('pass' => 'Plain-Pass-8'));   // (an OLD password ending in | is ambiguous in any version)
+  $r = ap_change(array('ZZQ78.M', 'Plain-Pass-8', 'New|Pass|9', ''));
+  t_ok($r['Success'] && user_check_password('New|Pass|9', user_load($pipe->uid, TRUE)), 'a new password ending in | is saved whole (with the token part)');
+  $r = ap_change(array('ZZQ78.M', 'New|Pass|9', 'x|||y'));
+  t_ok(!$r['Success'] && user_check_password('New|Pass|9', user_load($pipe->uid, TRUE)), 'old app, new password with ||| in it: refused, not saved cut short');
+  $conf['dh_login_code_atapp'] = 1;
+
   echo "\nFormat\n";
   $r = ap_call(array('ZZQ71.M', 'Brand-New-Pass-2', '', '', $phone, 'extra'));
   t_eq($r['Success'], FALSE, 'six parts: refused');
