@@ -429,101 +429,60 @@ function atrefid_load ( $id )
 
 function dh_atportal_form_alter(&$form, &$form_state, $form_id) 
 {
-	global $user;
-	if ((strpos($form_id, 'user_login') !== FALSE)) 
-	{
-		// Add validation handler in the right place.
-		$final_validate = array_pop($form['#validate']);
-		array_push($form['#validate'], 'dh_atportal_login_validate', $final_validate );
-	}
-	elseif ((strpos($form_id, 'user_pass') !== FALSE) )
-	{
-		//if ($user->uid == 1)
-		//drupal_set_message(print_r($form['#validate'], true));
-		$final_validate = array_pop($form['#validate']);
-		array_push($form['#validate'], 'dh_atportal_passreset_validate', $final_validate );
-
-	}
+	// A teacher's first AT Portal login goes only through "Request new password": that makes the account and emails a
+	// one-time login link to the teacher's own address. The login form makes no accounts (an empty password used to
+	// make one and log in, and the year of appointment was the password).
+	if ($form_id == 'user_pass')
+		array_unshift($form['#validate'], 'dh_atportal_passreset_validate');	// before the normal check, which then finds the account
 }
 
-function dh_atportal_check_and_register_user( $username, $password = '', $logout = False, $form, &$form_state )
+/* The teacher row for a first AT Portal login, or NULL: the name is CODE.GENDER of an Active teacher with a valid email,
+   and no DIPI account has that name yet. */
+function dh_atportal_first_login_row($username)
 {
-	//global $user;
-	$q = "select count(name) from users where name=:user";
-	$check = db_query($q, array(':user' => $username))->fetchField();
-	if ($check)
-	{
-		return;
-	}
-
-	$q = "select CONCAT(t_f_name, ' ', t_l_name) as 'FullName', t_year_appointed, t_email  from dh_teacher where CONCAT(t_code,'.',t_gender) = :user limit 1";
-	$row = db_query($q, array(':user' => $username))->fetchAssoc();
-	if (!$row)
-		return False;
-	$allow = False;
-	if ($password)
-	{
-		if ($row['t_year_appointed'] == $password)
-			$allow = True;
-	}
-	else
-		$allow = True;
-
-	if ($allow)
-	{
-		user_external_login_register($username, 'dh_atportal');
-		$account = user_external_load($username);
-		$mail = '';
-		if ($row['t_email'] <> '')
-			$mail = $row['t_email']; 
-		user_save($account, array('mail' => $mail ));
-		$role = user_role_load_by_name("AT Portal");
-		user_multiple_role_edit(array($account->uid), 'add_role', $role->rid);		
-		if ($logout)
-		{
-			$form_state['values']['account'] = $account;
-			user_pass_submit($form, $form_state);
-			session_destroy();
-			$null = NULL;
-			user_module_invoke('logout', $null, $account);
-			drupal_set_message("Please check your email for further instructions");
-			drupal_goto("");
-		}
-		else
-			$form_state['uid'] = $account->uid;
-	}
+	$username = trim((string) $username);
+	if ($username === '' || db_query("select count(*) from users where name = :user", array(':user' => $username))->fetchField())
+		return NULL;
+	$row = db_query("select t_id, trim(t_email) as t_email from dh_teacher where CONCAT(t_code,'.',t_gender) = :user and t_status = 'Active' limit 1",
+		array(':user' => $username))->fetchAssoc();
+	if (!$row || !valid_email_address($row['t_email']))
+		return NULL;
+	return $row;
 }
 
+/* Make the AT Portal account for a first login (nobody is logged in). Returns the account or NULL. */
+function dh_atportal_make_account($username, $row)
+{
+	$role = user_role_load_by_name("AT Portal");
+	if (!$role)
+		return NULL;
+	$account = user_save(drupal_anonymous_user(), array('name' => trim($username), 'pass' => user_password(20), 'init' => trim($username),
+		'mail' => $row['t_email'], 'status' => 1, 'roles' => array(DRUPAL_AUTHENTICATED_RID => 'authenticated user', $role->rid => $role->name)));
+	if (!$account)
+		return NULL;
+	user_set_authmaps($account, array('authname_dh_atportal' => trim($username)));
+	watchdog('dh_atportal', 'AT Portal account made for teacher @t by a first-login password request.', array('@t' => $row['t_id']));
+	return $account;
+}
+
+/* Does nothing now: kept only so a login form built before this change (it names this check) still submits. */
+function dh_atportal_login_validate($form, &$form_state)
+{
+}
+
+/* "Request new password" for a teacher code with no account yet: make the account, then the normal Drupal check that runs
+   next finds it and emails the one-time login link to the teacher's email. Anything else is left to that normal check. */
 function dh_atportal_passreset_validate($form, &$form_state)
 {
 	if (array_key_exists('uid', $form_state) && ($form_state['uid'] == 1)) 
 		return;
-
-	$username = $form_state['values']['name'];
-	if ($username == '')
-		return False;
-
-
-	return dh_atportal_check_and_register_user( $username, '', True, $form,  $form_state );
-}
-
-/**
- * Validation callback used by user auth api to deal with additional validation.
- */
-function dh_atportal_login_validate($form, &$form_state) 
-{
-	if (array_key_exists('uid', $form_state) && ($form_state['uid'] == 1)) 
+	// Same per-network limit as the normal check (50 requests an hour), which counts the request after this one.
+	if (!flood_is_allowed('pass_reset_ip', variable_get('user_pass_reset_ip_limit', 50), variable_get('user_pass_reset_ip_window', 3600)))
 		return;
-
-	$username = $form_state['values']['name'];
-	$password = $form_state['values']['pass'];
-
-
-	return dh_atportal_check_and_register_user( $username, $password, False, $form, $form_state );
-	// Always add uid into form state regardless of whether
-	// user_external_login_register is being used.
-	// As we are using our own validate handler. user module needs $form_state['uid'].
-	//$form_state['uid'] = $account->uid;
+	$username = isset($form_state['values']['name']) && is_scalar($form_state['values']['name']) ? trim($form_state['values']['name']) : '';
+	$row = dh_atportal_first_login_row($username);
+	if ($row)
+		dh_atportal_make_account($username, $row);
 }
 
 
