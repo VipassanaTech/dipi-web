@@ -817,26 +817,13 @@ function show_at_application_form($form, &$form_state, $course_teacher_id)
 	}
 
 
-	$q = "select DATE_FORMAT(l_tstamp, '%r, %D %M %Y'), l_msg, name  from dh_log left join users on dh_log.l_user=users.uid where l_module='Course-Teacher' and l_identifier=:l_identifier order by l_id desc";
-	$res = db_query($q, array(':l_identifier' => $course_teacher_id));
-
-	if($res)
-	{
-		$data = array();
-
-		while($row = $res->fetchAssoc())
-		{
-			$data[] = $row;
-		}
-
-		$headers = array('Timestamp', 'Activity', 'User');
-		$form['activity-log'] = array(
-			'#prefix' => '<br><h3>Activity Log</h3>',
-		    '#theme' => 'table',
-		    '#header' => $headers,
-		    '#rows' => $data,
-		);
-	}
+	$headers = array('Timestamp', 'Activity', 'User');
+	$form['activity-log'] = array(
+		'#prefix' => '<br><h3>Activity Log</h3>',
+	    '#theme' => 'table',
+	    '#header' => $headers,
+	    '#rows' => dh_at_log_rows($course_teacher_id),
+	);
 
 	
 
@@ -1289,26 +1276,39 @@ function check_at_requirement($course_id, $at_gender)
 
 function _get_at_app_activity()
 {
-	$course_teacher_id = arg(1);
+	print dh_at_app_activity_html(arg(1));
+	exit;
+}
 
-	$q = "select DATE_FORMAT(l_tstamp, '%r, %D %M %Y'), l_msg, name from dh_log left join users on dh_log.l_user=users.uid where l_module='Course-Teacher' and l_identifier=:l_identifier order by l_id desc";
-	$res = db_query($q, array(':l_identifier' => $course_teacher_id));
-
-
-	$data = array();
-
-	while($row = $res->fetchAssoc())
-	{
-		$data[] = $row;
-	}
-
+/** The centre's AT Scheduling Activity Log of one AT application (the menu loader has already checked access to it). */
+function dh_at_app_activity_html($course_teacher_id)
+{
+	$data = dh_at_log_rows($course_teacher_id);
 	$headers = array('Timestamp', 'Activity', 'User');
 	$out = '<h4>Activity Log</h4>';
 	if (!empty($data))
 		$out .= theme('table', array('header' => $headers, 'rows' => $data)) ;
-	print $out;
-	exit;
+	return $out;
+}
 
+/** Activity Log rows of one AT application, newest first, ready to print: (time, activity, user). */
+function dh_at_log_rows($course_teacher_id)
+{
+	$q = "select DATE_FORMAT(l_tstamp, '%r, %D %M %Y') as ts, l_msg, name from dh_log left join users on dh_log.l_user=users.uid where l_module='Course-Teacher' and l_identifier=:l_identifier order by l_id desc";
+	$res = db_query($q, array(':l_identifier' => (int) $course_teacher_id));
+	$data = array();
+	while($row = $res->fetchAssoc())
+		$data[] = array(check_plain((string) $row['ts']), dh_at_log_msg_html($row['l_msg']), check_plain((string) $row['name']));
+	return $data;
+}
+
+/**
+ * One AT log message as HTML. Messages hold comments typed by ATs and by centre staff, so everything is shown as text,
+ * except the plain <b>, </b> and <br> tags the code itself writes (log_course_teacher callers).
+ */
+function dh_at_log_msg_html($msg)
+{
+	return preg_replace('#&lt;(/?b|br\s*/?)&gt;#i', '<$1>', check_plain((string) $msg));
 }
 
 
