@@ -166,7 +166,73 @@ t_in_txn(function () {
   dh_login_code_on_login($a, 'user/login');
   $code3 = lc_code(lc_last_mail());
   $_SESSION['dh_login_code']['expires'] = REQUEST_TIME - 1;
+  db_update('dh_login_code_sent')->fields(array('lcs_expires' => REQUEST_TIME - 1))->condition('lcs_uid', $a->uid)->execute();
   t_eq(dh_login_code_check($code3), 'expired', 'a code older than 15 minutes is refused');
+
+  echo "\nThe email can be slow: a code from an earlier email still works\n";
+  $s = lc_make_user('zzq-lc-slow@example.com');
+  $user = $s;
+  $_SESSION = array();
+  dh_login_code_on_login($s, 'user/login');
+  $s1 = lc_code(lc_last_mail());
+  $_SESSION = array();   // logged out and in again before the first email came
+  dh_login_code_on_login($s, 'user/login');
+  $s2 = lc_code(lc_last_mail());
+  t_ok($s1 !== '' && $s2 !== '' && $s1 !== $s2, 'logging in again sends a second, different code');
+  $stored = serialize(db_query("select * from dh_login_code_sent where lcs_uid = :u", array(':u' => $s->uid))->fetchAll());
+  t_ok(strpos($stored, $s1) === FALSE && strpos($stored, $s2) === FALSE && strpos($stored, _dh_login_code_hash($s->uid, $s1)) !== FALSE,
+    'only keyed hashes of the codes are stored, not the codes');
+  t_eq(dh_login_code_check($s1), 'ok', 'the code from the first email works in the second login');
+  t_eq((int) db_query("select count(*) from dh_login_code_sent where lcs_uid = :u", array(':u' => $s->uid))->fetchField(), 0,
+    'once a code is used, all codes of that account are removed');
+  $_SESSION = array();
+  dh_login_code_on_login($s, 'user/login');
+  t_eq(dh_login_code_check($s2), 'wrong', 'so the code from the other email no longer works');
+
+  $r = lc_make_user('zzq-lc-resend@example.com');
+  $user = $r;
+  $_SESSION = array();
+  dh_login_code_on_login($r, 'user/login');
+  $r1 = lc_code(lc_last_mail());
+  dh_login_code_start($r);   // "Send a new code"
+  t_ok(lc_code(lc_last_mail()) !== $r1, '"Send a new code" sends a different code');
+  t_eq(dh_login_code_check($r1), 'ok', 'and the code from the first email still works');
+
+  $n = lc_make_user('zzq-lc-four@example.com');
+  $user = $n;
+  $four = array();
+  for ($i = 0; $i < 4; $i++) { $_SESSION = array(); dh_login_code_on_login($n, 'user/login'); $four[] = lc_code(lc_last_mail()); }
+  t_eq(dh_login_code_check($four[0]), 'wrong', 'only the last 3 codes work: the code from the first of 4 emails does not');
+  t_eq(dh_login_code_check($four[1]), 'ok', 'the code from the second of 4 emails works');
+
+  $x = lc_make_user('zzq-lc-other@example.com');
+  $user = $x;
+  $_SESSION = array();
+  dh_login_code_on_login($x, 'user/login');
+  $x1 = lc_code(lc_last_mail());
+  $user = $s;
+  $_SESSION = array();
+  dh_login_code_on_login($s, 'user/login');
+  t_eq(dh_login_code_check($x1), 'wrong', "another account's code never works");
+
+  echo "\nA login that was waiting before this change still works\n";
+  $o = lc_make_user('zzq-lc-old@example.com');
+  $user = $o;
+  $_SESSION = array('dh_login_code' => array('uid' => (int) $o->uid, 'status' => 'sent', 'hash' => _dh_login_code_hash($o->uid, '246810'),
+    'expires' => REQUEST_TIME + 600, 'tries' => 0, 'sent' => REQUEST_TIME - 120, 'return' => '', 'return_query' => array()));
+  t_eq(dh_login_code_check('246810'), 'ok', 'its code (kept only in its session) still works');
+  $_SESSION['dh_login_code']['expires'] = REQUEST_TIME - 1;
+  t_eq(dh_login_code_check('246810'), 'expired', 'but not after 15 minutes');
+
+  echo "\nThe code page says the email can be slow\n";
+  $user = $s;
+  $_SESSION = array();
+  dh_login_code_on_login($s, 'user/login');
+  $form = drupal_get_form('dh_login_code_form');
+  $msg = isset($form['msg']['#markup']) ? $form['msg']['#markup'] : '';
+  t_ok(strpos($msg, 'The email can take 1–2 minutes') !== FALSE && strpos($msg, 'Spam') !== FALSE, 'the page says the email can take 1-2 minutes and to check Spam');
+  t_ok(strpos($msg, 'any of the last 3 emails works') !== FALSE, 'and that the code from any of the last 3 emails works');
+  $user = $a;
 
   echo "\nA confirmed device is remembered until it is removed\n";
   $_SESSION = array();
@@ -303,8 +369,10 @@ t_in_txn(function () {
   $changed->pass = 'zzq-a-new-hash';
   $edit = array();
   $user = $k;
+  db_insert('dh_login_code_sent')->fields(array('lcs_uid' => $k->uid, 'lcs_hash' => _dh_login_code_hash($k->uid, '135790'), 'lcs_expires' => REQUEST_TIME + 600))->execute();
   dh_manageapp_user_update($edit, $changed, 'account');
   t_eq(db_query("select ld_token_hash from dh_login_device where ld_uid = :u", array(':u' => $k->uid))->fetchCol(), array(hash('sha256', $k_pc)), 'the person changed it: only the device used to change it stays');
+  t_eq((int) db_query("select count(*) from dh_login_code_sent where lcs_uid = :u", array(':u' => $k->uid))->fetchField(), 0, 'and codes emailed for the old password stop working');
   $user = $adm;
   dh_manageapp_user_update($edit, $changed, 'account');
   t_eq((int) db_query("select count(*) from dh_login_device where ld_uid = :u", array(':u' => $k->uid))->fetchField(), 0, 'an administrator changed it: all devices are removed');
@@ -327,13 +395,23 @@ t_in_txn(function () {
   $user = $a;
   $_SESSION = array();
 
-  echo "\nNo more than 5 codes an hour for one account\n";
+  echo "\nNo more than 10 codes an hour for one account\n";
   $c = lc_make_user('zzq-lc-many@example.com');
   $user = $c;
   $r = array();
-  for ($i = 0; $i < 6; $i++) { $_SESSION = array(); $r[] = dh_login_code_on_login($c, 'user/login'); }
-  t_eq($r, array('sent', 'sent', 'sent', 'sent', 'sent', 'throttled'), 'the sixth in an hour is refused');
+  for ($i = 0; $i < 11; $i++) { $_SESSION = array(); $r[] = dh_login_code_on_login($c, 'user/login'); }
+  t_eq($r, array_merge(array_fill(0, 10, 'sent'), array('throttled')), 'the eleventh in an hour is refused');
   t_eq(dh_login_code_gate_action('centre/7'), 'page', 'and that login still cannot open DIPI');
+  $last = lc_code(lc_last_mail());
+  $form = drupal_get_form('dh_login_code_form');
+  t_ok(isset($form['code']) && !isset($form['actions']['resend']), 'the code box is still shown (without "Send a new code")');
+  t_ok(isset($form['msg']['#markup']) && strpos($form['msg']['#markup'], 'did not send a new one') !== FALSE, 'and the page says no new email was sent');
+  t_eq(dh_login_code_check($last), 'ok', 'a code from an email sent before the limit still works');
+  $_SESSION = array();
+  t_eq(dh_login_code_on_login($c, 'user/login'), 'throttled', 'the limit still holds after that');
+  $form = drupal_get_form('dh_login_code_form');
+  t_ok(!isset($form['code']) && isset($form['msg']['#markup']) && strpos($form['msg']['#markup'], 'Too many login codes') !== FALSE,
+    'with no code left from the last 15 minutes: "Too many login codes ... try again after an hour"');
 
   echo "\nAn account with no email cannot get past\n";
   $d = lc_make_user('');

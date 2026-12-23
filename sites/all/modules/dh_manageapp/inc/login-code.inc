@@ -14,15 +14,18 @@
  * that works only for app calls, so a stolen password cannot reach the website through an app door.
  * Password-reset links also get the code, so a reset link alone never opens DIPI; after the code DIPI goes on to the
  * new-password page.
+ * Email can be slow, and people log in again or press "Send a new code" before it comes: the code from any of the
+ * last 3 emails of the last 15 minutes works (keyed hashes in dh_login_code_sent; all removed once one is used).
  *
  * Settings (Drupal variables): dh_login_code_enabled (default 0 = off), dh_login_code_exempt_roles,
  * dh_login_code_exempt_ips, dh_login_code_minutes (15), dh_login_code_trust_days (0 = no end date).
- * Table: deploy/2026-12-23-login-code-schema.sql. Test: tests/test-login-code.php.
+ * Tables: deploy/2026-12-23-login-code-schema.sql, deploy/2026-12-23-login-code-sent-schema.sql. Test: tests/test-login-code.php.
  */
 
 define('DH_LC_COOKIE', 'DIPIDEV');
 define('DH_LC_MAX_TRIES', 5);          // wrong codes for one emailed code, then the login ends
-define('DH_LC_SENDS_PER_HOUR', 5);     // codes emailed per account per hour
+define('DH_LC_SENDS_PER_HOUR', 10);    // codes emailed per account per hour
+define('DH_LC_VALID_CODES', 3);        // how many of the newest codes (of the last 15 minutes) work
 define('DH_LC_WRONG_PER_HOUR', 10);    // wrong codes per account per hour, across logins
 
 function dh_login_code_enabled()
@@ -107,6 +110,9 @@ function dh_login_code_start($account)
 		$p['hash'] = _dh_login_code_hash($uid, $code);
 		$p['expires'] = REQUEST_TIME + $minutes * 60;
 		$p['sent'] = REQUEST_TIME;
+		db_delete('dh_login_code_sent')->condition('lcs_expires', REQUEST_TIME, '<')->execute();
+		db_insert('dh_login_code_sent')->fields(array('lcs_uid' => $uid, 'lcs_hash' => $p['hash'], 'lcs_expires' => $p['expires']))->execute();
+		$p['stored'] = TRUE;
 		if (empty($message['result']))
 			$p['status'] = 'mailfail';
 	}
@@ -141,13 +147,18 @@ function dh_login_code_check($input)
 		return 'none';
 	if ($p['status'] == 'locked')
 		return 'locked';
-	if ($p['hash'] === '')
-		return 'none';
-	if (REQUEST_TIME > $p['expires'])
-		return 'expired';
-	$code = preg_replace('/\D/', '', (string) $input);
-	if (hash_equals($p['hash'], _dh_login_code_hash($p['uid'], $code)))
-		return 'ok';
+	$hashes = dh_login_code_valid_hashes($p['uid']);
+	if (empty($p['stored']) && $p['hash'] !== '' && REQUEST_TIME <= $p['expires'])
+		$hashes[] = $p['hash'];   // a code sent before codes were stored (kept in its session only)
+	if (!$hashes)
+		return $p['hash'] !== '' ? 'expired' : 'none';
+	$try = _dh_login_code_hash($p['uid'], preg_replace('/\D/', '', (string) $input));
+	foreach ($hashes as $h)
+		if (hash_equals($h, $try))
+		{
+			dh_login_code_forget($p['uid']);   // a code works once: the other emails' codes stop working too
+			return 'ok';
+		}
 
 	$_SESSION['dh_login_code']['tries'] = ++$p['tries'];
 	flood_register_event('dh_login_code_wrong', 3600, $p['uid']);
@@ -158,6 +169,20 @@ function dh_login_code_check($input)
 		return 'locked';
 	}
 	return 'wrong';
+}
+
+/* Keyed hashes of the newest codes emailed to this account that still work (at most DH_LC_VALID_CODES). */
+function dh_login_code_valid_hashes($uid)
+{
+	return db_query_range('SELECT lcs_hash FROM dh_login_code_sent WHERE lcs_uid = :u AND lcs_expires >= :now ORDER BY lcs_id DESC',
+		0, DH_LC_VALID_CODES, array(':u' => (int) $uid, ':now' => REQUEST_TIME))->fetchCol();
+}
+
+/* Make every emailed code of this account stop working. */
+function dh_login_code_forget($uid)
+{
+	if (db_table_exists('dh_login_code_sent'))
+		db_delete('dh_login_code_sent')->condition('lcs_uid', (int) $uid)->execute();
 }
 
 /* What to do with this request: 'allow'; for a session waiting for its code 'deliver' (show the code page now),
@@ -375,7 +400,10 @@ function _dh_login_code_this_device_hash($account)
 /* hook_user_update: a new password removes every other device. Drupal itself already ends the other logins. */
 function dh_login_code_password_changed($account)
 {
-	if (empty($account->uid) || !db_table_exists('dh_login_device'))
+	if (empty($account->uid))
+		return;
+	dh_login_code_forget($account->uid);   // codes emailed for the old password stop working
+	if (!db_table_exists('dh_login_device'))
 		return;
 	$n = dh_login_code_device_remove_others($account->uid, _dh_login_code_this_device_hash($account));
 	if ($n)
@@ -521,9 +549,11 @@ function dh_login_code_form($form, &$form_state)
 	$logout = l('Log out', 'user/logout');
 	$minutes = (int) variable_get('dh_login_code_minutes', 15);
 
+	// Codes from earlier emails still work when the hourly limit stops a new one.
+	$earlier = $p['status'] == 'throttled' && dh_login_code_valid_hashes($p['uid']);
 	if ($p['status'] == 'nomail')
 		$text = 'This account has no email address, so DIPI cannot send the login code. Please ask your registrar to add your email address to your DIPI account, then log in again.';
-	elseif ($p['status'] == 'throttled')
+	elseif ($p['status'] == 'throttled' && !$earlier)
 		$text = 'Too many login codes were sent for this account in the last hour. Please try again after an hour.';
 	elseif ($p['status'] == 'locked')
 		$text = 'Too many wrong codes. Please log in again.';
@@ -533,12 +563,16 @@ function dh_login_code_form($form, &$form_state)
 		return $form;
 	}
 
+	$slow = 'The email can take 1–2 minutes. Please wait for it, and check your Spam folder too. If you got more than one email, the code from any of the last ' . DH_LC_VALID_CODES . ' emails works.';
 	if ($p['status'] == 'mailfail')
 		$intro = 'DIPI could not send the email just now. Please press "Send a new code".';
+	elseif ($earlier)
+		$intro = 'Many login codes were sent for this account in the last hour, so DIPI did not send a new one. Please type the code from one of the emails DIPI sent to <b>'
+			. check_plain(dh_login_code_mask_mail($account->mail)) . '</b> in the last ' . $minutes . ' minutes.';
 	else
 		$intro = 'DIPI does not know this computer or phone yet. We sent a 6-digit code to <b>'
 			. check_plain(dh_login_code_mask_mail($account->mail)) . '</b>. It works for ' . $minutes . ' minutes.';
-	$form['msg'] = array('#markup' => '<p>' . $intro . '</p>');
+	$form['msg'] = array('#markup' => '<p>' . $intro . '</p><p>' . $slow . '</p>');
 	$form['code'] = array(
 		'#type' => 'textfield',
 		'#title' => 'Login code',
@@ -554,13 +588,14 @@ function dh_login_code_form($form, &$form_state)
 	);
 	$form['actions'] = array('#type' => 'actions');
 	$form['actions']['submit'] = array('#type' => 'submit', '#value' => 'Continue');
-	$form['actions']['resend'] = array(
-		'#type' => 'submit',
-		'#value' => 'Send a new code',
-		'#limit_validation_errors' => array(),
-		'#validate' => array(),
-		'#submit' => array('dh_login_code_form_resend'),
-	);
+	if (!$earlier)
+		$form['actions']['resend'] = array(
+			'#type' => 'submit',
+			'#value' => 'Send a new code',
+			'#limit_validation_errors' => array(),
+			'#validate' => array(),
+			'#submit' => array('dh_login_code_form_resend'),
+		);
 	$form['logout'] = array('#markup' => '<p>Not you? ' . $logout . '</p>', '#weight' => 101);   // below the buttons (100)
 	return $form;
 }
