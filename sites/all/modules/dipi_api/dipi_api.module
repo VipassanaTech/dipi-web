@@ -2709,19 +2709,26 @@ function _ivr_log( $from, $action, $params, $response )
 
 function _api_get_apps_status( $phone, $country_code = '91' )
 {
-    $phone = addslashes($phone);
     $limit = 10;
+    $country_code = ltrim(trim((string) $country_code), '+');
     if ($country_code == '')
     {
       $country_code = '91';
       $limit = 3;
     }
+    // Country codes are stored as numbers, so anything else can never match. The phone number and the
+    // country code go to the database as values (placeholders), never as part of the query text.
+    if (!ctype_digit($country_code))
+    {
+      _ivr_log($phone, "course", "info", '');
+      return array();
+    }
     $q = "select a_id as 'ID', a_status as 'Status', CONCAT_WS(' ', NULLIF(TRIM(a_f_name),''), NULLIF(TRIM(a_m_name),''), NULLIF(TRIM(a_l_name),'')) as 'Name', a_conf_no as 'ConfNo', 
       c_start as 'StartDate', c.c_subdomain as 'Center', td.td_val1 as 'CourseType', c.c_phone as CentreNum from dh_applicant 
       left join dh_course co on (a_course=co.c_id) left join dh_center c on (co.c_center=c.c_id) 
       left join dh_type_detail td on (co.c_course_type=td.td_id) 
-      where date_format(c_start, '%Y%m%d') >= ".date("Ymd")." and a_phone_mobile='$phone' and a_mob_country='$country_code' order by c_start limit $limit";
-    $res = db_query($q);
+      where date_format(c_start, '%Y%m%d') >= :today and a_phone_mobile = :phone and a_mob_country = :cc order by c_start limit $limit";
+    $res = db_query($q, array(':today' => date("Ymd"), ':phone' => (string) $phone, ':cc' => $country_code));
 
     $rows = array();
     $out = '';
