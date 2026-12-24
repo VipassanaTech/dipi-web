@@ -743,7 +743,9 @@ function dh_assign_teacher()
 	while($r = $res->fetchAssoc())
 	{
 		$r['teacher'] = '<a href="#" id="'.$r['t_id'].'" class="get-at-info" >'.$r['teacher'].'</a>'; 
-		$r['ct_id'] = l("Delete", "at-schedule/del-trainee-teacher/$centre/$course/{$r['ct_id']}", array('attributes' => array('class' => array('delete-confirm')))) ;  
+		// the token makes the link work only for this person (see dh_del_trainee_teacher_do)
+		$r['ct_id'] = l("Delete", "at-schedule/del-trainee-teacher/$centre/$course/{$r['ct_id']}", array('query' => array('token' => drupal_get_token('del-trainee-teacher-' . $r['ct_id'])),
+			'attributes' => array('class' => array('delete-confirm')))) ;
 		unset($r['t_id']);
 		$r['ct_group'] = $r['ct_group'] . check_plain(dh_halls_tail($course, $r['ct_group'], 'code'));
 		$rows[] = $r;
@@ -1238,6 +1240,23 @@ function dh_assign_teacher_form($form, &$form_state)
 	return $form;
 }
 
+// The teacher picked in the Assign Teachers boxes. The box sends "<teacher code>-<gender>" (dh_ac_teacher_matches).
+// Code and gender go to the database as values, never as part of the query text. $training = TRUE looks only at
+// Trainee Teachers. Returns the teacher id, or FALSE. Tested by tests/test-assign-teacher-sql.php.
+function dh_assign_teacher_find($value, $training = FALSE)
+{
+	if (!is_string($value))
+		return FALSE;
+	$temp = explode("-", $value);
+	if (count($temp) != 2)
+		return FALSE;
+	$q = "select t_id from dh_teacher where t_code = :code and t_gender = :gender";
+	if ($training)
+		$q .= " and t_status = 'Training'";
+	$tid = db_query($q, array(':code' => $temp[0], ':gender' => $temp[1]))->fetchField();
+	return $tid ? (int) $tid : FALSE;
+}
+
 function dh_assign_teacher_form_submit($form, &$form_state)
 {
 	global $user;
@@ -1251,7 +1270,7 @@ function dh_assign_teacher_form_submit($form, &$form_state)
 		exit;
 	}
 
-	$tid = db_query("select t_id from dh_teacher where t_code='".$temp[0]."' and t_gender='".$temp[1]."'")->fetchField();
+	$tid = dh_assign_teacher_find($input['ct_teacher']);
 
 	if (!$tid)
 	{
@@ -1260,7 +1279,7 @@ function dh_assign_teacher_form_submit($form, &$form_state)
 		exit;
 	}
 
-	$test = db_query("select count(*) from dh_course_teacher where ct_course=".arg(2)." and ct_teacher=".$tid)->fetchField();
+	$test = db_query("select count(*) from dh_course_teacher where ct_course = :course and ct_teacher = :tid", array(':course' => arg(2), ':tid' => $tid))->fetchField();
 
 	if ($test > 0)
 	{
@@ -1339,7 +1358,7 @@ function dh_assign_trainee_teacher_form_submit($form, &$form_state)
 		exit;
 	}
 
-	$tid = db_query("select t_id from dh_teacher where t_status='Training' and t_code='".$temp[0]."' and t_gender='".$temp[1]."'")->fetchField();
+	$tid = dh_assign_teacher_find($input['ct_trainee_teacher'], TRUE);
 
 	if (!$tid)
 	{
@@ -1348,7 +1367,7 @@ function dh_assign_trainee_teacher_form_submit($form, &$form_state)
 		exit;
 	}
 
-	$test = db_query("select count(*) from dh_course_teacher where ct_course=".arg(2)." and ct_teacher=".$tid)->fetchField();
+	$test = db_query("select count(*) from dh_course_teacher where ct_course = :course and ct_teacher = :tid", array(':course' => arg(2), ':tid' => $tid))->fetchField();
 
 	if ($test > 0)
 	{
@@ -1622,33 +1641,37 @@ function get_at_info ()
 
 function del_trainee_teacher()
 {
-	global $user;
-	$center = arg(2);
-	$course = arg(3);
-	$at_app_id = arg(4);
-
-	$check = db_query("select ct_id from dh_course_teacher where ct_id=$at_app_id and ct_type='Training'")->fetchField();
-
-	if ($check)
-	{
-		// Log first: the row is deleted, so its course and teacher cannot be read afterwards.
-		// Logged under the course id (module Course-Teacher-Del) so the course Change Log
-		// can find it; the assignment and teacher ids in the text link it to the earlier lines.
-		$tr = db_query("select ct.ct_course, ct.ct_teacher, co.c_center, concat(t.t_f_name, ' ', t.t_l_name) as name from dh_course_teacher ct left join dh_course co on co.c_id = ct.ct_course left join dh_teacher t on t.t_id = ct.ct_teacher where ct.ct_id = :id", array(':id' => $at_app_id))->fetchAssoc();
-		db_insert('dh_log')->fields(array('l_center' => (int) $tr['c_center'], 'l_module' => 'Course-Teacher-Del', 'l_identifier' => (int) $tr['ct_course'],
-			'l_event' => 'Delete', 'l_msg' => "Trainee removed: ".check_plain($tr['name'])." (assignment ".(int) $at_app_id.", teacher ".(int) $tr['ct_teacher'].")",
-			'l_tstamp' => date('Y-m-d H:i:s'), 'l_user' => $user->uid))->execute();
-		$r = db_query("delete from dh_course_teacher where ct_id=$at_app_id and ct_type='Training'");
-
-		if ($r)
-			drupal_set_message("Trainee Teacher deleted successfully.");
-		else
-			drupal_set_message("Not able to delete Trainee Teacher");
-
-	}
+	$token = isset($_GET['token']) ? $_GET['token'] : '';
+	if (dh_del_trainee_teacher_do(arg(3), arg(4), $token))
+		drupal_set_message("Trainee Teacher deleted successfully.");
 	else
 		drupal_set_message("Not able to delete Trainee Teacher");
-	
 
 	drupal_goto('assign-teacher/'.arg(2).'/'.arg(3));
+}
+
+// Removes one Trainee Teacher from a course (the "Delete" link on Assign Teachers). Only a plain number, only a
+// Training row of this course, and only with the link's own token, so a link sent by someone else removes nothing.
+// Returns TRUE when the row was removed. Tested by tests/test-assign-teacher-sql.php.
+function dh_del_trainee_teacher_do($course, $ct_id, $token)
+{
+	global $user;
+	if (!is_scalar($course) || !ctype_digit((string) $course) || !is_scalar($ct_id) || !ctype_digit((string) $ct_id))
+		return FALSE;
+	if (!is_string($token) || $token === '' || !drupal_valid_token($token, 'del-trainee-teacher-' . $ct_id))
+		return FALSE;
+
+	$tr = db_query("select ct.ct_course, ct.ct_teacher, co.c_center, concat(t.t_f_name, ' ', t.t_l_name) as name from dh_course_teacher ct left join dh_course co on co.c_id = ct.ct_course left join dh_teacher t on t.t_id = ct.ct_teacher where ct.ct_id = :id and ct.ct_type = 'Training' and ct.ct_course = :course",
+		array(':id' => $ct_id, ':course' => $course))->fetchAssoc();
+	if (!$tr)
+		return FALSE;
+
+	// Log first: the row is deleted, so its course and teacher cannot be read afterwards.
+	// Logged under the course id (module Course-Teacher-Del) so the course Change Log
+	// can find it; the assignment and teacher ids in the text link it to the earlier lines.
+	db_insert('dh_log')->fields(array('l_center' => (int) $tr['c_center'], 'l_module' => 'Course-Teacher-Del', 'l_identifier' => (int) $tr['ct_course'],
+		'l_event' => 'Delete', 'l_msg' => "Trainee removed: ".check_plain($tr['name'])." (assignment ".(int) $ct_id.", teacher ".(int) $tr['ct_teacher'].")",
+		'l_tstamp' => date('Y-m-d H:i:s'), 'l_user' => $user->uid))->execute();
+	$n = db_delete('dh_course_teacher')->condition('ct_id', $ct_id)->condition('ct_type', 'Training')->condition('ct_course', $course)->execute();
+	return $n > 0;
 }
