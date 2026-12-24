@@ -1197,52 +1197,92 @@ function vri_management()
     exit();
 }
 
-function dh_manageapp_file_download($uri) 
+/**
+ * Private files (/system/files/...): open only for the right centre, not on role alone.
+ * Letter attachments, leftover application files and reports follow the centre rules of
+ * the pages that show them (applications also the gender rule). Teacher photos and app
+ * files never open here: the AT Book photo page (at-portal/teacher-photo/%) and /dipi-app
+ * have their own checks. Folders DIPI does not know get no answer, so Drupal's own rules
+ * decide (e.g. page attachments). Other schemes (temporary://) get no answer either.
+ */
+function dh_manageapp_file_download($uri)
 {
-	// Get the file record based on the URI. If not in the database just return.
-	//drupal_set_message($uri);
+	if (file_uri_scheme($uri) !== 'private')
+		return;
 	$file = drupal_realpath($uri);
- 	if ( !file_exists($file) )
- 	{
- 		watchdog('File', 'File not Found - '.$uri);
- 		return;
- 	}
- 	$ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
- 	
-	global $user;
+	if ( !$file || !file_exists($file) )
+	{
+		watchdog('File', 'File not Found - '.$uri);
+		return;
+	}
+	// Judge the file by where it really is, so '..' in the address cannot borrow another folder's rule.
+	$root = drupal_realpath('private://');
+	if ( !$root || strpos($file, $root.'/') !== 0 )
+		return -1;
+	$ok = _dh_private_file_decision(substr($file, strlen($root) + 1));
+	if ($ok === NULL)
+		return;
+	if (!$ok)
+		return -1;
 
+	$ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
+	$name = basename($file);
 	if ( $ext == 'pdf' )
-	{
-		if (user_access('access application pdf'))
-		{
-			$name = basename($file);
-			$header = array('Content-Type' => 'application/pdf', 'Content-Length' => filesize($file), 'Content-disposition' => 'inline; filename="'.$name.'"',
-				'Cache-Control' => 'private');
-			return $header;
-		}		
-	}
-	elseif ( in_array($ext, array('jpg', 'jpeg', 'png' ))  )
-	{
-		if ( user_access('access application photos') )
-		{
-			if ( $ext == 'jpg' ) $ext = 'jpeg';
-			$name = basename($file);
-			$header = array('Content-Type' => 'image/'.$ext, 'Content-Length' => filesize($file) );
-			return $header;
+		return array('Content-Type' => 'application/pdf', 'Content-Length' => filesize($file), 'Content-disposition' => 'inline; filename="'.$name.'"',
+			'Cache-Control' => 'private');
+	if ( in_array($ext, array('jpg', 'jpeg', 'png')) )
+		return array('Content-Type' => 'image/'.($ext == 'jpg' ? 'jpeg' : $ext), 'Content-Length' => filesize($file) );
+	return array('Content-Type' => 'application/octet-stream', 'Content-Length' => filesize($file),
+		'Content-disposition' => 'attachment; filename="'.$name.'"', 'Cache-Control' => 'private');
+}
 
-		}
-	}
-	elseif ( in_array($ext, array('doc', 'docx' ))  )
+/**
+ * May the current user open this private file? $target = its real path inside the private folder.
+ * TRUE = open, FALSE = refuse, NULL = not a DIPI folder (left to Drupal's own rules).
+ */
+function _dh_private_file_decision($target)
+{
+	$parts = explode('/', $target);
+	$ext = strtolower(pathinfo($target, PATHINFO_EXTENSION));
+	if ( in_array($ext, array('pdf', 'doc', 'docx')) )
+		$type_ok = user_access('access application pdf');
+	elseif ( in_array($ext, array('jpg', 'jpeg', 'png')) )
+		$type_ok = user_access('access application photos');
+	else
+		$type_ok = FALSE;
+
+	switch ( count($parts) > 1 ? $parts[0] : '' )
 	{
-		if (user_access('access application pdf'))
-		{
-			$name = basename($file);
-			$header = array('Content-Type' => 'application/octet-stream', 'Content-Length' => filesize($file), 
-				'Content-disposition' => 'attachment; filename="'.$name.'"',
-				'Cache-Control' => 'private');
-			return $header;
-		}		
+		case 'teacher-photo':    // shown by at-portal/teacher-photo/% (dh_teacher_photo_access)
+		case 'dipi-app':         // sent by /dipi-app/download
+			return FALSE;
+		case 'letters':          // letters/<centre>/<file>
+			return $type_ok && count($parts) >= 3 && ctype_digit($parts[1]) && _dh_private_letter_centre_ok($parts[1], $target);
+		case 'applications':     // applications/<centre>/<course>/app-<id>.pdf
+		case 'photo-id':         // photo-id/<centre>/<course>/app-<id>.<ext>
+			return $type_ok && preg_match('/^app-(\d+)\.[a-z]+$/i', end($parts), $m) && app_id_load($m[1]) !== FALSE;
+		case 'reports':          // reports/<centre>/<year>/report-Day11-<course>.pdf
+			return $type_ok && ctype_digit($parts[1]) && _dh_tag_center_access($parts[1]);
+		case 'admin-bulk-mail':  // admin-bulk-mail/<id>/<file>
+			return $type_ok && user_access('admin mass mail');
 	}
+	return NULL;
+}
+
+/**
+ * A letter attachment opens for its folder's centre, or when a letter of a centre the user can
+ * open uses this file (a copied letter keeps the first centre's file, e.g. Khetta 2 from centre 32).
+ */
+function _dh_private_letter_centre_ok($centre, $target)
+{
+	if (_dh_tag_center_access($centre))
+		return TRUE;
+	$centres = db_query("select distinct l_center from dh_letter where binary l_attachment in (:u)",
+		array(':u' => array('private:///'.$target, 'private://'.$target)))->fetchCol();
+	foreach ($centres as $c)
+		if (_dh_tag_center_access($c))
+			return TRUE;
+	return FALSE;
 }
 
 function clarification_id_load( $id )
