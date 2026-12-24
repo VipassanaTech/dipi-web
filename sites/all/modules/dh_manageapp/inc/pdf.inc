@@ -303,7 +303,7 @@ function pdf_fill_form($fdf, $pdf, $out)
 	//drupal_set_message($cmd);
 	//if ( $user->uid == 222 )
 	//{
-		$cmd = "cd /dhamma/scripts/dipi-automation && HOME=/dhamma/scripts/dipi-automation/cache /usr/local/bin/uv run  app.py --template ".DRUPAL_ROOT."/$pdf --values $values_json --outfile $tmp_out_file --delete-widgets ";
+		$cmd = "cd /dhamma/scripts/dipi-automation && HOME=/dhamma/scripts/dipi-automation/cache /dhamma/scripts/dipi-automation/.venv/bin/python app.py --template ".DRUPAL_ROOT."/$pdf --values $values_json --outfile $tmp_out_file --delete-widgets ";
 	//	watchdog("dipilala", $cmd);
 	//}
     exec($cmd);
