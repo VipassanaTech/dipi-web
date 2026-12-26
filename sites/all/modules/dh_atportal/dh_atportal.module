@@ -1270,7 +1270,7 @@ function my_referral()
 {
   global $user;
 
-  $at_id = db_query("select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$user->name' limit 1")->fetchField();
+  $at_id = dh_referral_my_at_id();
 
   if (!$at_id)
   {
@@ -1384,9 +1384,7 @@ function my_referral()
     if ($r['s_occupation'] == '')
       $rs['Occ'] = check_plain((string) $r['s_occupation_past']);
     $rs['Designation'] = check_plain((string) $r['s_designation']);
-    $rs['photo'] = '';
-    if ( $r['s_photo'] <> '')
-      $rs['photo'] = check_url(file_create_url($r['s_photo']));
+    $rs['photo'] = check_url(dh_referral_photo_url($r));
     $rs['link_line'] = dh_referral_link_summary($r['r_student']);
     //$rows[] = array_values($rs);
 

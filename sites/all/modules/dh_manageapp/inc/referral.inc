@@ -1193,9 +1193,7 @@ function dh_referral_results()
 		if ($r['s_occupation'] == '')
 			$rs['Occ'] = check_plain((string) $r['s_occupation_past']);
 		$rs['Designation'] = check_plain((string) $r['s_designation']);
-		$rs['photo'] = '';
-		if ( $r['s_photo'] <> '')
-			$rs['photo'] = check_url(file_create_url($r['s_photo']));
+		$rs['photo'] = check_url(dh_referral_photo_url($r));
 		$rs['link_line'] = dh_referral_link_summary($r['r_student']);
 		//$rows[] = array_values($rs);
 		
@@ -1803,4 +1801,107 @@ function referral_undelete_page($centre, $ref_id)
 		drupal_set_message(t('Note: this person already had another referral at this centre: !list. There are now two.', array('!list' => implode(', ', $links))), 'warning');
 	}
 	drupal_goto($back, $res['tab'] == 'inactive' ? array('query' => array('show' => 'inactive')) : array());
+}
+
+// ---- Referral photos -------------------------------------------------------------------------------------------------
+// The lists show a referral's photo through referral-photo/<referral id>. The photo is the linked student's, else the
+// referral's own (the same rule as dh_referral_list_sql). Finalized student photos live in S3 (student-sync), photos
+// taken from an application too (show-photo), so a /system/files link to them never worked.
+
+// The Active AT of the logged-in login (login name = teacher code.gender), or 0.
+function dh_referral_my_at_id()
+{
+	global $user;
+	$ids = &drupal_static(__FUNCTION__, array());
+	if (empty($user->uid) || !isset($user->name) || $user->name === '')
+		return 0;
+	if (!isset($ids[$user->uid]))
+		$ids[$user->uid] = (int) db_query("select t_id from dh_teacher where t_status = 'Active' and concat(t_code, '.', t_gender) = :name limit 1",
+			array(':name' => (string) $user->name))->fetchField();
+	return $ids[$user->uid];
+}
+
+// Same rule as the lists: a centre's referral for its centre's staff (Centre Referral List); a main-list referral for
+// the main list while it shows it (active), and for its own AT in the AT Portal (all tabs).
+function dh_referral_photo_access($id)
+{
+	global $user;
+	if (empty($user->uid) || !(is_string($id) || is_int($id)) || !ctype_digit((string) $id))
+		return FALSE;
+	$r = db_query("select r_center, r_teacher, r_deleted, (r_end >= curdate()) as active from dh_referral where r_id = :id",
+		array(':id' => (string) $id))->fetchAssoc();
+	if (!$r)
+		return FALSE;
+	if ((int) $r['r_center'] > 0)
+		return user_access('view center referral list') && centre_id_load($r['r_center']) !== FALSE;
+	if (user_access('view referral list') && !$r['r_deleted'] && $r['active'])
+		return TRUE;
+	return user_access('access at portal') && (int) $r['r_teacher'] > 0 && (int) $r['r_teacher'] === dh_referral_my_at_id();
+}
+
+// The stored photo of a referral (private://...), or ''.
+function dh_referral_photo_uri($id)
+{
+	return (string) db_query("select coalesce(nullif(ls.s_photo, ''), r.r_photo) from dh_referral r left join dh_student ls on ls.s_id = r.r_student
+		where r.r_id = :id", array(':id' => (int) $id))->fetchField();
+}
+
+// 'image/jpeg' etc. when the bytes are a picture, else ''.
+function dh_referral_photo_mime($bytes)
+{
+	if (!is_string($bytes) || strlen($bytes) < 12)
+		return '';
+	$info = @getimagesizefromstring($bytes);
+	$mime = $info ? $info['mime'] : '';
+	return in_array($mime, array('image/jpeg', 'image/png', 'image/gif', 'image/webp'), TRUE) ? $mime : '';
+}
+
+// The photo's bytes: from the server's private folder if it is there (local copies), else from S3. '' if not a picture.
+// $fetch is for tests; it is called like s3_get_file().
+function dh_referral_photo_bytes($uri, $fetch = NULL)
+{
+	if (!is_string($uri) || strpos($uri, 'private://') !== 0)
+		return '';
+	$bytes = '';
+	$path = drupal_realpath($uri);
+	if ($path && is_file($path) && is_readable($path))
+		$bytes = (string) @file_get_contents($path);
+	else
+	{
+		$ret = call_user_func($fetch ? $fetch : 's3_get_file', variable_get('s3_bucket_name', ''), file_uri_target($uri), 'stream');
+		if (!empty($ret['success']) && is_string($ret['data']))
+			$bytes = $ret['data'];
+		else
+			watchdog('S3Photo', 'Referral photo not read from S3: @msg', array('@msg' => isset($ret['message']) ? $ret['message'] : ''), WATCHDOG_WARNING);
+	}
+	return dh_referral_photo_mime($bytes) !== '' ? $bytes : '';
+}
+
+// The photo link for a list row (needs r_id and s_photo), or '' when there is no photo. The v= part changes with the
+// photo, so a browser never shows an old copy.
+function dh_referral_photo_url($r)
+{
+	if (empty($r['s_photo']))
+		return '';
+	return url('referral-photo/' . (int) $r['r_id'], array('query' => array('v' => substr(md5($r['s_photo']), 0, 8))));
+}
+
+// referral-photo/<id> (access: dh_referral_photo_access): the picture itself, or a bare 404.
+function dh_referral_photo_page($id)
+{
+	$bytes = dh_referral_photo_bytes(dh_referral_photo_uri($id));
+	if ($bytes === '')
+	{
+		drupal_add_http_header('Status', '404 Not Found');
+		drupal_add_http_header('Cache-Control', 'private, no-store');
+		drupal_send_headers();
+		drupal_exit();
+	}
+	drupal_add_http_header('Content-Type', dh_referral_photo_mime($bytes));
+	drupal_add_http_header('Content-Length', strlen($bytes));
+	drupal_add_http_header('Cache-Control', 'private, max-age=3600');
+	drupal_add_http_header('X-Content-Type-Options', 'nosniff');
+	drupal_send_headers();
+	print $bytes;
+	drupal_exit();
 }

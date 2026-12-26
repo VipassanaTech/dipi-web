@@ -837,6 +837,14 @@ function dh_manageapp_menu()
          'access arguments' => array('add referral list'),
          'type' => MENU_CALLBACK);
 
+    // A referral's photo for the lists (from the private folder or S3); access = who can see that referral on a list.
+    $items['referral-photo/%'] = array( 'title' => t('Referral Photo'),
+         'page callback' => 'dh_referral_photo_page',
+         'page arguments' => array(1),
+         'access callback' => 'dh_referral_photo_access',
+         'access arguments' => array(1),
+         'type' => MENU_CALLBACK);
+
     $items['referral/get-activity/%'] = array( 'title' => t('Referral History'),
          'page callback' => 'get_referral_activity',
          'page arguments' => array(2),
