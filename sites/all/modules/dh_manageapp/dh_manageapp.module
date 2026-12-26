@@ -1578,6 +1578,29 @@ function dh_manageapp_admin_form($form, &$form_state)
 
 
 
+// What a user who is not an administrator may manage on User Mapping: their own centres (live access only), the users
+// of those centres, and the users they created. A user with no centre access gets two empty lists.
+function dh_usermapping_scope( $uid )
+{
+	$centres = db_query("select uc_center from dh_user_center where uc_user = :u and uc_deleted = 0", array(':u' => $uid))->fetchCol();
+	$users = array();
+	if ( $centres )
+		$users = db_query("select uc_user from dh_user_center where uc_center in (:c) and uc_deleted = 0", array(':c' => $centres))->fetchCol();
+	$created = db_query("select u.uid from users u left join user_created_by_data uc on (u.uid = uc.uid) where uc.creator_uid = :u", array(':u' => $uid))->fetchCol();
+	foreach ( $created as $id )
+		if ( ! in_array( $id, $users ) )
+			$users[] = $id;
+	return array( $centres, $users );
+}
+
+// User Mapping's answer for a user with no centre access: an empty table, and a save is refused with a message.
+function dh_usermapping_no_centre_reply( $post )
+{
+	if ( isset( $post['action'] ) )
+		return array( 'error' => 'You do not have access to any centre yet, so you cannot change user access. Please ask your centre administrator to give you access.' );
+	return array( 'data' => array() );
+}
+
 function dh_manage_usermapping_handler()
 {
 	global $user;
@@ -1587,18 +1610,14 @@ function dh_manage_usermapping_handler()
     $is_admin = user_access('administer manageapp');
     if ( ! $is_admin )
     {
-	    $res = db_query("select uc_center from dh_user_center where uc_user='".$user->uid."' and uc_deleted=0");
-    	while( $r = $res->fetchAssoc())
-        	$centers_allowed[] = $r['uc_center'];
-
-       	$res = db_query("select uc_user from dh_user_center where uc_center in (".implode(",", $centers_allowed).") and uc_deleted=0");
-       	while( $r = $res->fetchAssoc())
-        	$users_allowed[] = $r['uc_user'];
-
-       	$res = db_query("select u.uid from users u left join user_created_by_data uc on (u.uid=uc.uid) where uc.creator_uid='".$user->uid."'");
-       	while( $r = $res->fetchAssoc())
-        	if (!in_array($r['uid'], $users_allowed))
-            	$users_allowed[] = $r['uid'];
+    	list( $centers_allowed, $users_allowed ) = dh_usermapping_scope( $user->uid );
+    	// No centre access at all: nothing to list and nothing may be saved (an empty list would also mean "no limit"
+    	// in the dropdown filters below).
+    	if ( ! $centers_allowed )
+    	{
+    		drupal_json_output( dh_usermapping_no_centre_reply( $_POST ) );
+    		exit;
+    	}
     }
 
 	$editor = \DataTables\Editor::inst( $db, 'dh_user_center', 'uc_id' ); 
@@ -1724,22 +1743,28 @@ function dh_manage_users()
 	global $user;
 	drupal_add_css(drupal_get_path( 'module', 'dh_manageapp').'/css/manageapp.css');
 
-	$temp = db_query("select uc_center from dh_user_center where uc_deleted=0 and uc_user = '".$user->uid."'")->fetchAllKeyed(0,0);
-	$centres = implode(",", array_values($temp));
-	$q = "select u.uid as id, uc.uc_user, u.name as username, u.status as status, FROM_UNIXTIME(u.created) as created, FROM_UNIXTIME(u.access) as access, GROUP_CONCAT(r.name order by r.name SEPARATOR'\r\n') as roles from users u left join users_roles ur on u.uid = ur.uid left join role r on ur.rid = r.rid left join dh_user_center uc on u.uid = uc.uc_user where uc_deleted=0 and uc.uc_center IN ($centres) and (r.rid > 3 or r.rid is null) group by u.uid order by status desc, username, created";
-	$result = db_query($q);
+	// Administrators see the users of every centre; everyone else only the users of their own centres.
+	$is_admin = user_access('administer manageapp');
+	$centres = db_query("select uc_center from dh_user_center where uc_deleted=0 and uc_user = :u", array(':u' => $user->uid))->fetchCol();
 	$rows = array();
-	while ($r = $result->fetchAssoc()) 
-	{	
+	if ( ! $is_admin && ! $centres )
+		drupal_set_message("You do not have access to any centre yet, so there are no users to show here. Please ask your centre administrator to give you access.", 'warning');
+	else
+	{
+	$q = "select u.uid as id, uc.uc_user, u.name as username, u.status as status, FROM_UNIXTIME(u.created) as created, FROM_UNIXTIME(u.access) as access, GROUP_CONCAT(DISTINCT r.name order by r.name SEPARATOR'\r\n') as roles from users u left join users_roles ur on u.uid = ur.uid left join role r on ur.rid = r.rid left join dh_user_center uc on u.uid = uc.uc_user where uc_deleted=0 ".($is_admin ? "" : "and uc.uc_center IN (:c) ")."and (r.rid > 3 or r.rid is null) group by u.uid order by status desc, username, created";
+	$result = db_query($q, $is_admin ? array() : array(':c' => $centres));
+	while ($r = $result->fetchAssoc())
+	{
 		unset($rs);
 		$rs[] = $r['id'];
 		$rs[] = $r['username'];
 		$rs[] = $r['status']?'Active':'Inactive';
 		$rs[] = nl2br($r['roles']);
 		$rs[] = $r['created'];
-		$rs[] = $r['access'];		
+		$rs[] = $r['access'];
 		$rs[] = l("Edit", "user/".$r['id']."/edit");
 		$rows[] = array_values($rs);
+	}
 	}
 	$out = '<h3>'.l("Back to Dashboard", "centre/".arg(1))." | ".l("Create User", "admin/people/create")." | ".l("User Mapping", "user-mapping").'</h3>';
 	$header = array('ID', 'Name', 'Status', 'Roles','Member since','Last access', 'Action');	
@@ -1750,6 +1775,13 @@ function dh_manage_users()
 
 function dh_manage_usermapping()
 {
+	global $user;
+	if ( ! user_access('administer manageapp') )
+	{
+		list( $centres ) = dh_usermapping_scope( $user->uid );
+		if ( ! $centres )
+			drupal_set_message("You do not have access to any centre yet, so there is nothing to show here. Please ask your centre administrator to give you access.", 'warning');
+	}
 	drupal_add_library('system', 'ui.core');
 	drupal_add_library('system', 'ui.dialog');
 	drupal_add_library('system', 'ui.datepicker');
