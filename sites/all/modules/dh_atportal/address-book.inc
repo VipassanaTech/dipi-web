@@ -1205,8 +1205,14 @@ function dh_manage_at()
 	{		
 		$at = explode(".", $user->name);
 		$at_code = $at[0];
-		$gender = $at[1];
+		$gender = isset($at[1]) ? $at[1] : '';
 		$at_id = db_query("select t_id from dh_teacher where t_code = :c and t_gender = :g", array(':c' => $at_code, ':g' => $gender))->fetchField();
+		// A login that is not an AT's own (<teacher code>.<gender>) has no profile here (this used to crash).
+		if (!$at_id)
+		{
+			drupal_set_message("This option is only available for AT", "error");
+			drupal_goto("at-portal");
+		}
 	}
 	else
 	{
@@ -1218,7 +1224,7 @@ function dh_manage_at()
 			return drupal_get_form('dh_atportal_profile');
 			break;
 		case 'edit':
-            $row = db_query("select * from dh_teacher where t_id=$at_id")->fetchAssoc();
+            $row = db_query("select * from dh_teacher where t_id = :t", array(':t' => $at_id))->fetchAssoc();
 			return drupal_get_form('dh_atportal_profile', $row);
 			break;
 	}
