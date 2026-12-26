@@ -51,8 +51,8 @@ function at_course_list_form($form, &$form_state)
 	global $user;
 	$at_code = $user->name;
 
-	$q = "select t_id, t_gender from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$at_code' limit 1";
-	$row = db_query($q)->fetchAssoc();
+	$q = "select t_id, t_gender from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1";
+	$row = db_query($q, array(':name' => $at_code))->fetchAssoc();
 
 	$at_id = $row['t_id'];
 	$at_gender = $row['t_gender'];
@@ -409,8 +409,8 @@ function apply_at_application_form($form, &$form_state, $course_id)
 	global $user;
 	$at_code = $user->name;
 
-	$q = "select t_id, t_gender from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$at_code' limit 1";
-	$row = db_query($q)->fetchAssoc();
+	$q = "select t_id, t_gender from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1";
+	$row = db_query($q, array(':name' => $at_code))->fetchAssoc();
 
 	$at_id = $row['t_id'];
 	$at_gender = $row['t_gender'];
@@ -628,8 +628,8 @@ function show_at_application_form($form, &$form_state, $course_teacher_id)
 	global $user;
 	$at_code = $user->name;
 
-	$q = "select t_id, t_gender from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$at_code' limit 1";
-	$row = db_query($q)->fetchAssoc();
+	$q = "select t_id, t_gender from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1";
+	$row = db_query($q, array(':name' => $at_code))->fetchAssoc();
 	$at_id = $row['t_id'];
 	$at_gender = $row['t_gender'];
 
@@ -903,8 +903,8 @@ function at_applied_courses_list_form($form, &$form_state)
 	global $user;
 	$at_code = $user->name;
 
-	$q = "select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$at_code' limit 1";
-	$at_id = db_query($q)->fetchField();
+	$q = "select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1";
+	$at_id = db_query($q, array(':name' => $at_code))->fetchField();
 
 	if (!$at_id)
 	{

@@ -309,7 +309,7 @@ function lcappid_load( $id )
 	if (user_access('approve applications on behalf of at'))
 		$at_names = dh_atportal_get_ats_assigned();
 
-	$at_name = db_query("select CONCAT(t_f_name, ' ', t_l_name) from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '".$user->name."'")->fetchField();
+	$at_name = db_query("select CONCAT(t_f_name, ' ', t_l_name) from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name", array(':name' => $user->name))->fetchField();
 
 	if ($at_name)
 		$at_names[] = $at_name;
@@ -378,8 +378,8 @@ function atappid_load ( $id )
 
 	$at_code = $user->name;
 
-	$q = "select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$at_code' limit 1";
-	$at_id = db_query($q)->fetchField();
+	$q = "select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1";
+	$at_id = db_query($q, array(':name' => $at_code))->fetchField();
 
 	if ($at_id == $res['teacher'])
 		return $id;
@@ -414,12 +414,12 @@ function atrefid_load ( $id )
 
   global $user;
 
-  $at_id = db_query("select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$user->name' limit 1")->fetchField();
+  $at_id = db_query("select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1", array(':name' => $user->name))->fetchField();
 
   if(!$at_id)
     return false;
 
-  $count = db_query("select count(*) from dh_referral where r_id=$id and r_teacher=$at_id")->fetchField();
+  $count = db_query("select count(*) from dh_referral where r_id = :r and r_teacher = :t", array(':r' => $id, ':t' => $at_id))->fetchField();
 
   if($count > 0)
     return $id;
@@ -783,7 +783,7 @@ function dh_atportal_review_form($form, &$form_state, $appid )
 		$at_names = dh_atportal_get_ats_assigned();
 	}
 	$at_code = $user->name;
-	$q = db_query("select CONCAT(t_f_name, ' ', t_l_name) as 'Name', t_email from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$at_code' limit 1")->fetchAssoc();
+	$q = db_query("select CONCAT(t_f_name, ' ', t_l_name) as 'Name', t_email from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1", array(':name' => $at_code))->fetchAssoc();
 	$at_name = $q['Name'];
     $at_email = $q['t_email'];
 
@@ -1707,7 +1707,7 @@ function at_meet()
 
   global $user;
 
-  $at_id = db_query("select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$user->name' limit 1")->fetchField();
+  $at_id = db_query("select t_id from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1", array(':name' => $user->name))->fetchField();
 
   if (!$at_id)
   {
@@ -1887,7 +1887,7 @@ function at_meet_apply()
 
   global $user;
 
-  $at_details = db_query("select * from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$user->name' limit 1")->fetchAssoc();
+  $at_details = db_query("select * from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1", array(':name' => $user->name))->fetchAssoc();
 
   if (!$at_details)
   {
@@ -2011,8 +2011,8 @@ function at_course_sit_list_form($form, &$form_state)
   global $user;
   $at_code = $user->name;
 
-  $q = "select t_id, t_gender from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$at_code' limit 1";
-  $row = db_query($q)->fetchAssoc();
+  $q = "select t_id, t_gender from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1";
+  $row = db_query($q, array(':name' => $at_code))->fetchAssoc();
 
   $at_id = $row['t_id'];
   $at_gender = $row['t_gender'];
@@ -2545,7 +2545,7 @@ function at_course_sit_apply()
 
   global $user;
 
-  $at_details = db_query("select * from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = '$user->name' limit 1")->fetchAssoc();
+  $at_details = db_query("select * from dh_teacher where t_status='Active' and CONCAT(t_code,'.',t_gender) = :name limit 1", array(':name' => $user->name))->fetchAssoc();
 
   if (!$at_details)
   {

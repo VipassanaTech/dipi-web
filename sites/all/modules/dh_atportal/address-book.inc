@@ -688,7 +688,7 @@ function dh_atportal_profile($form, &$form_state, $edit_data = array())
             $at = explode(".", $user->name);
             $at_code = $at[0];
             $gender = $at[1];
-            $at_id = db_query("select t_id from dh_teacher where t_code='".$at_code."' and t_gender='".$gender."'")->fetchField();
+            $at_id = db_query("select t_id from dh_teacher where t_code = :c and t_gender = :g", array(':c' => $at_code, ':g' => $gender))->fetchField();
         }
         else
         {
@@ -1206,7 +1206,7 @@ function dh_manage_at()
 		$at = explode(".", $user->name);
 		$at_code = $at[0];
 		$gender = $at[1];
-		$at_id = db_query("select t_id from dh_teacher where t_code='".$at_code."' and t_gender='".$gender."'")->fetchField();
+		$at_id = db_query("select t_id from dh_teacher where t_code = :c and t_gender = :g", array(':c' => $at_code, ':g' => $gender))->fetchField();
 	}
 	else
 	{
@@ -1405,7 +1405,7 @@ function dh_atportal_profile_submit($form, &$form_state)
 			$at = explode(".", $user->name);
 			$at_code = $at[0];
 			$gender = $at[1];
-			$at_id = db_query("select t_id from dh_teacher where t_code='".$at_code."' and t_gender='".$gender."'")->fetchField();
+			$at_id = db_query("select t_id from dh_teacher where t_code = :c and t_gender = :g", array(':c' => $at_code, ':g' => $gender))->fetchField();
 		}
 		else
 		{
