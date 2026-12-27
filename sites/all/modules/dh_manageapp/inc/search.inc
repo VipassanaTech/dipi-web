@@ -565,6 +565,12 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 			
 		}
 
+		// An empty box shows blank on the page, never "null" or "undefined": every value sent is text.
+		if (!isset($rs['practice_details']))
+			$rs['practice_details'] = '';
+		foreach ($rs as $k => $v)
+			if ($v === NULL)
+				$rs[$k] = '';
 		//$rows[] = array_values($rs);
 		$rows[] = $rs;
 	}
@@ -945,7 +951,7 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 			}
             if ( d.long_course )
             {
-                long_course = "<tr><td colspan=2> <label>RecoAT:</label> "+d.reco_t+" ("+d.reco_status+")</td><td colspan=3><label>AreaT:</label> "+d.area_t+" ("+d.area_status+")</td></tr>";
+                long_course = "<tr><td colspan=2> <label>RecoAT:</label> "+d.reco_t+(d.reco_status ? " ("+d.reco_status+")" : "")+"</td><td colspan=3><label>AreaT:</label> "+d.area_t+(d.area_status ? " ("+d.area_status+")" : "")+"</td></tr>";
             }
 		    return "<div class=\"slider\">"+
 		        "<table cellpadding=\"5\" cellspacing=\"0\" border=\"0\" style=\"padding-left:50px;\">"+
