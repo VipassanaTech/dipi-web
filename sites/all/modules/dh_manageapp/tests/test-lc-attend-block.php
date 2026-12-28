@@ -108,10 +108,12 @@ try {
   t_eq($validate("app/$ok/edit", '1'), array(), 'E4 Edit, both approved: allowed');
   t_eq($validate("app/$old/edit", '1'), array(), 'E5 Edit, already attended: allowed (no new check)');
   t_eq($validate("app/$tenapp/edit", '1'), array(), 'E6 Edit, 10-day course: allowed');
-  t_eq($validate("app/add/0/$lc", '1'), array('attending' => 'Not marked attended: a new long-course application needs both reviews approved first. '
+  // The Add page address carries the course's own centre (since 28 Dec 2026 a centre that does not match is refused).
+  $cc = function ($k) { return (int) db_query("select c_center from dh_course where c_id = :c", array(':c' => $k))->fetchField(); };
+  t_eq($validate("app/add/" . $cc($lc) . "/$lc", '1'), array('attending' => 'Not marked attended: a new long-course application needs both reviews approved first. '
     . 'Save it with Attending Course? = No; it then goes to the teachers for review.'), 'E7 Add for a long course with Attending = Yes: refused');
-  t_eq($validate("app/add/0/$lc", '0'), array(), 'E8 Add for a long course with Attending = No: allowed');
-  t_eq($validate("app/add/0/$ten", '1'), array(), 'E9 Add for a 10-day course with Attending = Yes: allowed');
+  t_eq($validate("app/add/" . $cc($lc) . "/$lc", '0'), array(), 'E8 Add for a long course with Attending = No: allowed');
+  t_eq($validate("app/add/" . $cc($ten) . "/$ten", '1'), array(), 'E9 Add for a 10-day course with Attending = Yes: allowed');
 }
 finally {
   if ($made['app']) {

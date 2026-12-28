@@ -73,8 +73,9 @@ t_in_txn(function () use (&$conf) {
 foreach ($saved as $k => $v) $conf[$k] = $v;
 
 echo "Both move paths send it\n";
-$src = file_get_contents(__DIR__ . '/../dh_manageapp.module');
-preg_match('/function _move_to_centre_course\(\).*?\n}\n/s', $src, $m);
+// Since 28 Dec 2026 the registrar Transfer is dh_xfer_move() in inc/transfer-add.inc (test-transfer-add-rules.php runs it).
+$src = file_get_contents(__DIR__ . '/../inc/transfer-add.inc');
+preg_match('/function dh_xfer_move\(.*?\n}\n/s', $src, $m);
 t_ok(!empty($m[0]) && preg_match('/db_update\(.dh_applicant.\).*dh_send_transfer_email\(\$app_id, \$rs\[.a_course.\], \$new_course\)/s', $m[0]), 'registrar Transfer: email after the move');
 $src = file_get_contents(__DIR__ . '/../../dipi_api/dipi_api.module');
 preg_match('/function _api_sms_keyword_transfer\(.*?\n}\n/s', $src, $m);

@@ -68,27 +68,19 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 	$letters = dh_search_status_letters($centre);
 	$letters_json = json_encode($letters);
 
-	$courses = array(); $today = date('Y-m-d',strtotime("-2 month"));
-	$q = "select c_id, c_name from dh_course where c_center=$centre and c_start >= '$today' and c_deleted=0 and c_finalized = 0 order by c_start";
-	$courses = db_query($q)->fetchAllKeyed();
-	$courses_j = array();
-	foreach( $courses as $k => $v)
-		$courses_j[] = array('id' => $k, 'name' => $v);
-	$courses_json = json_encode($courses_j);
-
-	$centres = array();
-
-	if ( user_access('access other center courses') )
-		$q = "select c_id, c_name from dh_center order by c_name";		
-	else
-		$q = "Select c_id, c_name from dh_center left join dh_user_center uc on c_id=uc_center where uc_user='".$user->uid." and uc_deleted=0' order by 	c_name";
-
-	$centres = db_query($q)->fetchAllKeyed();
-
+	// Transfer / Add popup (inc/transfer-add.inc): the same course rule for every centre; Transfer and Add each list
+	// only the centres the login may use; the token goes with each Transfer.
+	$json_flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
+	$courses_json = json_encode(dh_xfer_target_courses($centre), $json_flags);
 	$centres_j = array();
-	foreach( $centres as $k => $v)
+	foreach (dh_xfer_transfer_centres() as $k => $v)
 		$centres_j[] = array('id' => $k, 'name' => $v);
-	$centres_json = json_encode($centres_j);
+	$centres_json = json_encode($centres_j, $json_flags);
+	$centres_add_j = array();
+	foreach (dh_xfer_add_centres() as $k => $v)
+		$centres_add_j[] = array('id' => $k, 'name' => $v);
+	$centres_add_json = json_encode($centres_add_j, $json_flags);
+	$xfer_token_json = json_encode(dh_xfer_token(), $json_flags);
 
 	$pagination = db_query("select cs_pagination from dh_center_setting where cs_center=$centre")->fetchField();
 	if ($pagination == '')
@@ -1095,6 +1087,8 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 				var courseTypeNames = '.(json_encode(db_query("select td_id, td_val1 from dh_type_detail where td_type = 'COURSE-TYPE'")->fetchAllKeyed(), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?: '{}').';
 				var courses = '.$courses_json.';
 				var centres = '.$centres_json.';
+				var centresAdd = '.$centres_add_json.';
+				var xferToken = '.$xfer_token_json.';
 
 
 			    var buttonCommon = {
@@ -1788,8 +1782,11 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 				}
 
 				$(document).on("change", "#centre-select", function(){
-
-					  ///alert("I am called");
+					// Empty the course list at once, so a course of the centre picked before cannot be chosen meanwhile.
+					var $cs0 = $(".course-select");
+					if ($cs0.hasClass("select2-hidden-accessible")) $cs0.select2("destroy");
+					$cs0.empty().append($("<option>", { value : "" }).text("Loading..."));
+					$cs0.select2({ width: "100%" });
 					$.getJSON( "/get-courses/"+$(this).val(), {} )
 					  .done(function( courses ) {
 					        var $cs = $(".course-select");
@@ -1805,6 +1802,10 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 					  })
 					  .fail(function( jqxhr, textStatus, error ) {
 					    var err = textStatus + ", " + error;
+					    var $cs = $(".course-select");
+					    if ($cs.hasClass("select2-hidden-accessible")) $cs.select2("destroy");
+					    $cs.empty();
+					    $cs.select2({ width: "100%" });
 					    alert("Error getting courses "+err);
 					  });			
 				});
@@ -1891,25 +1892,42 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 					                //$.alert("Your selected " + course + " - " + row.data().aid );
 					                if ( action == "Transfer")
 					                {
-										$.getJSON( "/move-to-course/"+id+"/"+course+"/"+centre, {c: c} )
+										// The save step checks the token; "Duplicate" = the person is already in that course: ask, then continue anyway (force).
+										var doMove = function ( force ) {
+										$.getJSON( "/move-to-course/"+id+"/"+course+"/"+centre, { c: c, t: xferToken, force: force } )
 										  .done(function( json ) {
 										  	if (json.status == "OK")
 										  	{
-												//row1.data().status = s;
-												//var d = row1.data().status;
-												//row1.invalidate().draw();
 												row.data().transferred = 1;
-												tr.children("td").css("background-color", "#ffff00");						  		
+												tr.children("td").css("background-color", "#ffff00");
+										  		$(tr).loading("stop");
+										  	}
+										  	else if (json.status == "Duplicate")
+										  	{
+										  		var who = "";
+										  		for (var i = 0; i < json.matches.length; i++)
+										  			who += "<li>" + $("<span>").text(json.matches[i].name + " (" + json.matches[i].status + ")").html() + "</li>";
+										  		$.confirm({
+										  			title: "Already in this course",
+										  			content: "This person seems to have an application in that course already:<ul>" + who + "</ul>Transfer anyway?",
+										  			buttons: {
+										  				yes: { text: "Transfer anyway", btnClass: "btn-blue", action: function () { doMove(1); } },
+										  				no: { text: "Cancel", action: function () { $(tr).loading("stop"); } }
+										  			}
+										  		});
 										  	}
 										  	else
+										  	{
 										  		alert("Update failed "+json.msg);
-										  	$(tr).loading("stop");
-										  	//row.remove();
+										  		$(tr).loading("stop");
+										  	}
 										  })
 										  .fail(function( jqxhr, textStatus, error ) {
 										    alert(dhAjaxFailMsg("The transfer", jqxhr, textStatus));
 										    $(tr).loading("stop");
 										});
+										};
+										doMove(0);
 					                }
 					                else
 					                {
@@ -1931,9 +1949,10 @@ function dh_manageapp_search_results( $type, $where, $centre, $show_centre_name 
 					        	$(".course-select").append($("<option>", { value : courses[i].id }).text( courses[i].name ));
 					        }
 					        i = 0;
-					        for(l = centres.length; i < l; i++) 
+					        var centreList = (action == "Add" ? centresAdd : centres);   // Add: only centres this login can Add to
+					        for(l = centreList.length; i < l; i++)
 					        {
-				     	 		$(".centre-select").append($("<option>", { value : centres[i].id }).text( centres[i].name ));
+				     	 		$(".centre-select").append($("<option>", { value : centreList[i].id }).text( centreList[i].name ));
 					     	}		
 					        $(".centre-select").val(centre_id);
 					        // Type-to-filter dropdowns. Attach to body (not the modal) so the
@@ -2291,11 +2310,11 @@ function dh_manageapp_search_form($form, &$form_state, $edit_data = array())
 
 		if ( !$admin_mode && $centre_id == '' )
 		{
+			// Own centres: removed ones (uc_deleted) no longer count (inc/transfer-add.inc).
 			if (user_access("access all centres"))
-				$q = "select c_id, c_name from dh_center order by c_name";
+				$centres = db_query("select c_id, c_name from dh_center order by c_name")->fetchAllKeyed();
 			else
-				$q = "select c_id, c_name from dh_center left join dh_user_center uc on c_id=uc_center where uc_user='".$user->uid." and uc_deleted=0' order by c_name";
-			$centres = db_query($q)->fetchAllKeyed();
+				$centres = dh_xfer_own_centres($user->uid);
 			if (count($centres) > 1)
 				$centres[''] = 'Choose';			
 			$form['centre'] = array('#title' => 'Centre', '#type' => 'select', '#options' => $centres, '#weight' => 1);

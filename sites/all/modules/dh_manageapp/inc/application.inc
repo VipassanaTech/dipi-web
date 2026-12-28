@@ -1119,6 +1119,10 @@ function dh_ma_applicant_form_validate($form, &$form_state)
 	if ($form_state['input']['a_gender'] == '')
         form_set_error('a_gender', t('Gender not selected'));
 
+	// A new application is saved only in a course of the centre in the page address (inc/transfer-add.inc).
+	if (arg(1) == 'add' && !dh_xfer_course_in_centre(arg(3), arg(2)))
+		form_set_error('', t('This course belongs to another centre. Please open the form again from the course.'));
+
 	dh_left_validate($form_state);   // Course Left = Yes: day, time and comment
 
     $teacher_code = $form_state['input']['ac_teacher_code'];

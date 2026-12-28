@@ -193,6 +193,11 @@ function dh_manage_day_zero()
 			elseif ( arg(1) == 'add' ) 
 			{
 				$ajax = arg(4);
+				// The centre always comes from the course: a page address with another centre goes to the right one
+				// (inc/transfer-add.inc). The new address is checked again by the menu (access to that centre).
+				$fix = dh_xfer_add_redirect(arg(2), arg(3));
+				if ($fix)
+					drupal_goto($fix . ($ajax <> '' ? '/' . $ajax : ''), array('query' => drupal_get_query_parameters()));
 				// "Add" from an earlier application (?ref=): only a plain number of an application this user may open.
 				$ref = dh_add_ref_application(isset($_REQUEST['ref']) ? $_REQUEST['ref'] : '');
 				if ($ref)
@@ -202,6 +207,13 @@ function dh_manage_day_zero()
 						where a_id = :a", array(':a' => $ref))->fetchAssoc();
 					$row['ref'] = 1;
 					$row['ref_id'] = $ref;
+					// The same person may already be in this course: say so before the form is filled (it does not block).
+					if ($_SERVER['REQUEST_METHOD'] == 'GET')
+					{
+						$dups = dh_xfer_duplicates($ref, arg(3));
+						if ($dups)
+							drupal_set_message(dh_xfer_dup_text($dups), 'warning');
+					}
 				}
 				elseif (isset($_REQUEST['ref']) && $_REQUEST['ref'] !== '')
 					drupal_set_message(t("That earlier application can't be used here, so the form starts empty."), 'warning');

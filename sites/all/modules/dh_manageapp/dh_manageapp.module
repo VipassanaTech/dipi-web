@@ -45,6 +45,7 @@ include_once dirname(__FILE__) . "/inc/bulk-mail.inc";
 include_once dirname(__FILE__) . "/inc/tags.inc";
 include_once dirname(__FILE__) . "/inc/announcements.inc";
 include_once dirname(__FILE__) . "/inc/login-code.inc";
+include_once dirname(__FILE__) . "/inc/transfer-add.inc";   // Transfer / Add: course lists, save checks, duplicate warning
 include_once 'inc/admin-bulk-mail.inc';
 
 
@@ -595,7 +596,7 @@ function dh_manageapp_menu()
 
 	$items['move-to-course/%app_id/%course_id/%centre_id'] = array( 'title' => t('Move To Course'),
 	       'page callback' => '_move_to_centre_course',
-	       'access arguments' => array('access course'),
+	       'access arguments' => array('transfer course'),   // the Transfer option's own permission (inc/transfer-add.inc)
 	       'type' => MENU_CALLBACK);
 
 	$items['teacher-list/%centre_id/%course_id'] = array( 'title' => t('Teacher List'),
@@ -889,7 +890,7 @@ function dh_manageapp_menu()
 
 	$items['get-courses/%'] = array( 'title' => t('Get Courses'),
 	       'page callback' => '_get_courses',
-	       'access arguments' => array('transfer course'),
+	       'access callback' => 'dh_xfer_may_list_access',   // Transfer or Add (inc/transfer-add.inc)
 	       'type' => MENU_CALLBACK);
 
 
@@ -1890,18 +1891,11 @@ function dh_get_course_types()
 }
 
 
-/** Transfer popup: upcoming courses of a centre (name, id). $centre must be a plain number, else no courses. */
-function dh_centre_upcoming_courses($centre)
-{
-	if (!is_string($centre) || !ctype_digit($centre))
-		return array();
-	return db_query("select c_name as 'name', c_id as 'id' from dh_course where c_center = :c and c_deleted = 0 and c_start >= curdate() order by c_start",
-		array(':c' => (int) $centre))->fetchAll(PDO::FETCH_ASSOC);
-}
-
+/* Transfer / Add popup: the courses of a centre (name, id), only for a centre this login may Transfer or Add to (inc/transfer-add.inc). */
 function _get_courses()
 {
-	drupal_json_output(dh_centre_upcoming_courses((string) arg(1)));
+	$centre = (string) arg(1);
+	drupal_json_output(dh_xfer_may_list($centre) ? dh_xfer_target_courses($centre) : array());
 	exit;
 }
 
@@ -2693,79 +2687,18 @@ function _edit_applicant_review()
 
 function _move_to_centre_course()
 {
-	global $user;
-	$app_id = arg(1);
-	$new_course = arg(2);
-	$new_centre = arg(3);
-	$rs = db_query("select a_center, a_course from dh_applicant where a_id=".$app_id)->fetchAssoc();
-
-	$centres_allowed = array();
-	if (!user_access("access other center courses"))
+	// The Transfer save step (search popup). The menu checks the Transfer permission; the page token stops a link
+	// opened elsewhere from moving an application. The centre comes from the course, never from the address
+	// (inc/transfer-add.inc: dh_xfer_move).
+	$t = (isset($_REQUEST['t']) && is_string($_REQUEST['t'])) ? $_REQUEST['t'] : '';
+	if (!dh_xfer_token_ok($t))
 	{
-		$q = "Select c_id, c_id from dh_center left join dh_user_center uc on c_id=uc_center where uc_user='".$user->uid." and uc_deleted=0'";
-		$centres_allowed = db_query($q)->fetchAllKeyed();
-	}
-
-	if ( (!user_access("access other center courses"))  && ( !in_array($new_centre, $centres_allowed) ))
-	{
-		$out = array();
-		$out['status'] = 'Failed';
-		$out['msg'] = 'No access to other centre';
-		drupal_json_output($out);
+		drupal_json_output(array('status' => 'Failed', 'msg' => 'This page is out of date. Please reload it and try again.'));
 		exit;
 	}
-
-    $new_course_type = db_query("select td_val3 FROM dh_course left join dh_type_detail on c_course_type=td_id where c_id=$new_course")->fetchField();
-    if($new_course_type == 'LC')
-    {
-        $out = array();
-        $out['status'] = 'Failed';
-        $out['msg'] = 'Can not transfer application to LC';
-        drupal_json_output($out);
-        exit;
-    }
-
-	$course_name = db_query("select c_name from dh_course where c_id=".$rs['a_course'])->fetchField();
-	$centre_name = db_query("select c_name from dh_center where c_id =".$rs['a_center'])->fetchField();
-
-	$SYSTEM_RECEIVED = db_query("select td_val1 from dh_type_detail where td_type='COURSE-SYSTEM-STATUS' and td_key='STATUS-RECEIVED'")->fetchField();
-	$comment = '';
-	if ( $_REQUEST['c'] <> '' )
-	{
-		$comment .= " (".$_REQUEST['c'].")";
-	}
-
-	$fields = array();
-	$fields['l_center'] = $rs['a_center'];
-	$fields['l_module'] = 'Applicant';
-	$fields['l_identifier'] = $app_id;
-	$fields['l_event'] = 'Status Change';
-	$fields['l_msg'] = 'Transferred from '.$course_name.$comment;
-	$fields['l_user'] = $user->uid;
-	db_insert('dh_log')->fields( $fields )->execute();
-
-
-	$fields = array();
-	$fields['a_course'] = $new_course;
-	$fields['a_center'] = $new_centre;
-    $fields['a_transferred_course'] = $rs['a_course'];
-	$fields['a_status'] = $SYSTEM_RECEIVED; //STATUS_RECEIVED;
-	$fields['a_conf_no'] = '';
-    $fields['a_updated'] = date("Y-m-d H:i:s");
-	$fields['a_updated_by'] = $user->uid;   // audit trigger (dh_applicant_au) logs l_user = a_updated_by
-	db_update('dh_applicant')->fields($fields)->condition('a_id', $app_id)->execute();
-	// The new centre may have its own centre referral for this person, and the old
-	// centre's may no longer apply: check the referral again (the API transfer does
-	// the same through status-trigger.php -> update_status_external).
-	set_referral($app_id);
-	// Tell the applicant where the application is now (inc/letters.inc).
-	dh_send_transfer_email($app_id, $rs['a_course'], $new_course);
-	$out = array();
-	$out['status'] = 'OK';
-	$out['msg'] = '';
-	drupal_json_output($out);
+	$comment = (isset($_REQUEST['c']) && is_string($_REQUEST['c'])) ? $_REQUEST['c'] : '';
+	drupal_json_output(dh_xfer_move(arg(1), arg(2), $comment, !empty($_REQUEST['force'])));
 	exit;
-
 }
 
 
