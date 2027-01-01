@@ -1167,6 +1167,8 @@ function dh_manageapp_theme()
 function dh_manageapp_form_user_admin_account_alter(&$form, &$form_state, $form_id) 
 {
 	global $user;
+	// Block, Unblock, Add/Remove role: refused for a login that also works at a centre this person does not look after.
+	$form['#validate'][] = 'dh_user_shared_bulk_validate';
 	if (!user_access('administer users')) 
 	{
 		$res = db_query("select uc_center from dh_user_center where uc_user='".$user->uid."'");
@@ -3834,6 +3836,80 @@ function dh_manageapp_form_user_profile_form_alter(&$form, &$form_state, $form_i
     }
   }
 
+  // A login that also works at a centre this person does not look after: view only (dh_user_shared_outside()).
+  $outside = dh_user_shared_outside($account);
+  if ($outside) {
+    $form['#disabled'] = TRUE;
+    if (isset($form['actions']))
+      $form['actions']['#access'] = FALSE;
+    $form['dh_shared_note'] = array('#markup' => '<div class="messages warning">' . dh_user_shared_note($outside) . '</div>', '#weight' => -100);
+    $form['#validate'][] = 'dh_user_shared_form_validate';
+  }
+}
+
+/**
+ * Shared logins (owner 1 Jan 2027): one login works at every centre it is mapped to, so a block, role change, new
+ * email, login name or password made by one centre reaches the others. A non-administrator may change a login only
+ * when they look after every centre it is mapped to; to stop it at their own centre they remove it in User Mapping.
+ * Returns the login's centres (c_id => name) that $editor (default: the logged-in person) does not look after; empty
+ * means the change is allowed. Centre 0 (template) and removed mappings do not count. Never blocks the person's own
+ * login, administrators, 'access all centres', or system jobs (no one logged in).
+ */
+function dh_user_shared_outside($account, $editor = NULL) {
+    if ($editor === NULL)
+        $editor = $GLOBALS['user'];
+    if (empty($account->uid) || empty($editor->uid) || (int) $editor->uid === (int) $account->uid)
+        return array();
+    if (in_array('administrator', (array) $editor->roles, TRUE) || user_access('access all centres', $editor))
+        return array();
+    return db_query("select c.c_id, c.c_name from dh_user_center uc join dh_center c on c.c_id = uc.uc_center
+        where uc.uc_user = :t and uc.uc_deleted = 0 and uc.uc_center <> 0
+          and uc.uc_center not in (select e.uc_center from dh_user_center e where e.uc_user = :e and e.uc_deleted = 0)
+        group by c.c_id, c.c_name order by c.c_name", array(':t' => (int) $account->uid, ':e' => (int) $editor->uid))->fetchAllKeyed();
+}
+
+/**
+ * The note on a shared login's account page.
+ */
+function dh_user_shared_note($outside) {
+    return t('This login also works at other centres that you do not look after: %centres. A change here would reach those centres too, so only a DIPI administrator (or someone who looks after all its centres) can change it. To stop this login working at your centre, remove it in !mapping.',
+        array('%centres' => implode(', ', $outside), '!mapping' => l(t('User Mapping'), 'user-mapping')));
+}
+
+/**
+ * Account page sent anyway (an old open page, or a made-up post): refused.
+ */
+function dh_user_shared_form_validate($form, &$form_state) {
+    if (dh_user_shared_outside($form['#user']))
+        form_set_error('', t('Nothing was saved. This login also works at other centres that you do not look after, so only a DIPI administrator can change it.'));
+}
+
+/**
+ * Users list (admin/people) actions: refused, naming the shared logins; nothing in that action is done.
+ */
+function dh_user_shared_bulk_validate($form, &$form_state) {
+    $names = array();
+    foreach (array_filter((array) (isset($form_state['values']['accounts']) ? $form_state['values']['accounts'] : array())) as $uid) {
+        $a = user_load($uid);
+        if ($a && dh_user_shared_outside($a))
+            $names[] = $a->name;
+    }
+    if ($names)
+        form_set_error('accounts', t('Nothing was changed. These logins also work at other centres that you do not look after, so only a DIPI administrator can change them: @names. To stop one working at your centre, remove it in User Mapping.',
+            array('@names' => implode(', ', $names))));
+}
+
+/**
+ * Implements hook_user_presave(): safety net for any other way of saving a shared login. Core undoes the save and
+ * writes this reason to the system log (type 'user').
+ */
+function dh_manageapp_user_presave(&$edit, $account, $category) {
+    if (empty($account->uid) || !empty($account->is_new))
+        return;
+    $outside = dh_user_shared_outside($account);
+    if ($outside)
+        throw new Exception('Change to account ' . (int) $account->uid . ' refused: it also works at ' . count($outside)
+            . ' centre(s) that user ' . (int) $GLOBALS['user']->uid . ' does not look after.');
 }
 
 
