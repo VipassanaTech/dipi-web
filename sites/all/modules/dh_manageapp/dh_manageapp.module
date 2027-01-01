@@ -3854,6 +3854,60 @@ function dh_manageapp_user_login(&$edit, $account) {
 function dh_manageapp_user_update(&$edit, $account, $category) {
     if (isset($account->original) && $account->pass != $account->original->pass)
         dh_login_code_password_changed($account);
+    if (isset($account->original))
+        dh_user_change_log($account, 'user update', dh_user_change_text($account, $account->original));
+}
+
+/**
+ * Implements hook_user_insert(): a new account is logged once it has its number.
+ */
+function dh_manageapp_user_insert(&$edit, $account, $category) {
+    $all = user_roles();
+    $roles = array();
+    foreach (array_keys((array) $account->roles) as $rid)
+        if ($rid != DRUPAL_AUTHENTICATED_RID && isset($all[$rid]))
+            $roles[] = $all[$rid];
+    sort($roles);
+    dh_user_change_log($account, 'user create', 'Account created, ' . ($account->status ? 'Active' : 'Blocked')
+        . ', roles: ' . ($roles ? implode(', ', $roles) : 'none'));
+}
+
+/**
+ * Account change log: what one save changed on a login (name, email, password, roles, Active/Blocked), in simple
+ * words. Runs after the save, when $account holds the new values and $original the old ones. Never the password itself.
+ */
+function dh_user_change_text($account, $original) {
+    $out = array();
+    if ($account->name != $original->name)
+        $out[] = "Login name changed from '" . $original->name . "' to '" . $account->name . "'";
+    if ($account->mail != $original->mail)
+        $out[] = "Email changed from '" . $original->mail . "' to '" . $account->mail . "'";
+    if ($account->pass != $original->pass)
+        $out[] = 'Password changed';
+    $all = user_roles();
+    $now = array_diff(array_keys(array_filter((array) $account->roles)), array(DRUPAL_AUTHENTICATED_RID));
+    $was = array_diff(array_keys(array_filter((array) $original->roles)), array(DRUPAL_AUTHENTICATED_RID));
+    foreach (array('added' => array_diff($now, $was), 'removed' => array_diff($was, $now)) as $what => $rids) {
+        $names = array();
+        foreach ($rids as $rid)
+            $names[] = isset($all[$rid]) ? $all[$rid] : 'role ' . (int) $rid;
+        sort($names);
+        if ($names)
+            $out[] = 'Roles ' . $what . ': ' . implode(', ', $names);
+    }
+    if ((int) $account->status != (int) $original->status)
+        $out[] = 'Status changed from ' . ($original->status ? 'Active' : 'Blocked') . ' to ' . ($account->status ? 'Active' : 'Blocked');
+    return $out ? implode("\n", $out) : 'No change to login name, email, password, roles or status';
+}
+
+/**
+ * One line in dh_log (kept for good) and the system log: who saved which account, and what changed.
+ */
+function dh_user_change_log($account, $event, $msg) {
+    global $user;
+    db_insert('dh_log')->fields(array('l_user' => (int) $user->uid, 'l_center' => 0, 'l_msg' => $msg,
+        'l_module' => 'user', 'l_event' => $event, 'l_identifier' => (int) $account->uid))->execute();
+    watchdog('User Updated', 'User Updated ' . (int) $account->uid . ' @msg', array('@msg' => $msg));
 }
 
 /**
@@ -3877,38 +3931,3 @@ function dh_manageapp_module_implements_alter(&$implementations, $hook) {
     }
 }
 
-function dh_manageapp_user_presave(&$edit, $account, $category) {
-    global $user;
-
-    $uid = $user->uid;
-    $msg = "";
-
-    if($account->name != $account->original->name)
-      $msg .= "UserName changed from '".$account->original->name."' to '".$account->name."'\n";
-
-    if($account->mail != $account->original->mail)
-      $msg .= "UserEmail changed from '".$account->original->mail."' to '".$account->mail."'\n";
-
-    if($account->pass != $account->original->pass)
-      $msg .= "Password Updated\n";
-
-    ksort($account->roles);
-    ksort($account->original->roles);
-    if(array_keys($account->roles) != array_keys($account->original->roles))
-      $msg .= "UserRoles changed from '".implode(', ', array_keys($account->original->roles))."' to '".implode(', ', array_keys($account->roles))."'\n";
-
-    if($account->status != $account->original->status)
-      $msg .= "UserStatus changed from '".$account->original->status."' to '".$account->status."'\n";
-
-    //if($msg)
-    //{
-        $fields['l_user'] = $uid;
-        $fields['l_center'] = 0;
-        $fields['l_msg'] = $msg;
-        $fields['l_module'] = 'user';
-        $fields['l_event'] = 'user update';
-        $fields['l_identifier'] = $account->uid;
-	db_insert('dh_log')->fields($fields)->execute();
-	watchdog('User Updated', 'User Updated '.$account->uid.'\n'.$msg);
-    //}
-}
